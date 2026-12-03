@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from "react";
 import "./CarePlanGoals.css";
-import { formatDateDMY, parseFlexibleDate } from "../utils/dateFormat";
+import { formatDateDMY, parseFlexibleDate, autoFormatDMY } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
 
 function createId(prefix) {
