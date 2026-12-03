@@ -1075,16 +1075,35 @@ export function usePatients() {
       }
     }
 
-    updatePatientsWithSave((prev) => prev.filter((p) => trimId(p.idNumber) !== id));
+    // Do not allow a pending create/update to recreate a deleted record.
+    // A server-confirmed deletion must occur before removing the visible copy.
+    if (!isSupabaseConfigured || !onlineRef.current) {
+      console.warn("[patients] deletion requires an online cloud confirmation");
+      alert("Unable to delete while offline. Reconnect and try again.");
+      return;
+    }
 
-    if (trimId(selectedPatientIdNumber) === id) setSelectedPatientIdNumber(null);
-    if (editingPatient && trimId(editingPatient.idNumber) === id) setEditingPatient(null);
+    cloudQueueRef.current.delete(id);
+    setCloudSyncStatus((prev) => ({ ...prev, [id]: "pending" }));
 
     try {
       await deletePatientFromSupabase(id, therapistId, isAdmin);
-    } catch (e) {
-      console.error("[Supabase delete] failed:", e);
+    } catch (error) {
+      console.error("[patients] cloud deletion failed:", error);
+      setCloudSyncStatus((prev) => ({ ...prev, [id]: "error" }));
+      alert("The patient was not deleted from the cloud. Please retry.");
+      return;
     }
+
+    updatePatientsWithSave((prev) => prev.filter((p) => trimId(p.idNumber) !== id));
+    setCloudSyncStatus((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+
+    if (trimId(selectedPatientIdNumber) === id) setSelectedPatientIdNumber(null);
+    if (editingPatient && trimId(editingPatient.idNumber) === id) setEditingPatient(null);
   };
 
   const handleSelectPatient = (idNumber) => {
