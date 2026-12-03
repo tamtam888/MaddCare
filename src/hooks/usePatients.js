@@ -22,7 +22,17 @@ import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/pa
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 
 export function usePatients() {
-  const [patients, setPatients] = useState([]);
+  const [patients, setPatientsState] = useState([]);
+  const patientsRef = useRef([]);
+
+  // Resolve updates once, outside React's replayable state updater.
+  // The ref holds the latest snapshot even before React renders again.
+  const setPatients = (updater) => {
+    const next = typeof updater === "function" ? updater(patientsRef.current) : updater;
+    patientsRef.current = next;
+    setPatientsState(next);
+    return next;
+  };
   const [editingPatient, setEditingPatient] = useState(null);
   const [selectedPatientIdNumber, setSelectedPatientIdNumber] = useState(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
@@ -133,7 +143,7 @@ export function usePatients() {
   }, []);
 
   const findPatientById = (idNumber) =>
-    patients.find((p) => trimId(p.idNumber) === trimId(idNumber)) || null;
+    patientsRef.current.find((p) => trimId(p.idNumber) === trimId(idNumber)) || null;
 
   const selectedPatient = findPatientById(selectedPatientIdNumber);
   const selectedPatientFullName = selectedPatient
@@ -164,7 +174,7 @@ export function usePatients() {
     });
   };
 
-  const patientIdExists = (idNumber) => patients.some((p) => trimId(p.idNumber) === trimId(idNumber));
+  const patientIdExists = (idNumber) => patientsRef.current.some((p) => trimId(p.idNumber) === trimId(idNumber));
 
   async function syncOnePatientToMedplum(patient) {
     if (!hasMedplumSession()) throw new Error("No Medplum session");
