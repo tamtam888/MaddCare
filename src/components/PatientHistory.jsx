@@ -189,15 +189,11 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return dedupeHistory(source);
   }, [history, patient?.history]);
 
-  useEffect(() => {
-    if (editingId && draft) {
-      const stillExists = allEntries.some((e) => e?.id === editingId);
-      if (!stillExists) {
-        setEditingId(null);
-        setDraft(null);
-      }
-    }
-  }, [allEntries, editingId, draft]);
+  // Discard an edit only when its entry no longer exists.
+  if (editingId && draft && !allEntries.some((entry) => entry?.id === editingId)) {
+    setEditingId(null);
+    setDraft(null);
+  }
 
   const filteredEntries = useMemo(() => {
     let entries = allEntries;
