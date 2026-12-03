@@ -2,13 +2,11 @@ import { useEffect, useRef, useState } from "react";
 import {
   ensureArray,
   trimId,
-  toFhirPatient,
   fromFhirPatient,
   historyItemToObservation,
   reportToDiagnosticReport,
   hasMedplumSession,
 } from "../utils/fhirPatient.js";
-import { medplum } from "../medplumClient";
 import { isSupabaseConfigured } from "../lib/supabase";
 
 import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "../utils/patientModel.js";
@@ -157,7 +155,8 @@ export function usePatients() {
       .then(async () => {
         try {
           await idbSet(KV_PATIENTS, safe);
-        } catch {
+        } catch (error) {
+          console.error("[patients] local persistence failed", error);
         } finally {
           safeWriteLocalBackup(safe);
         }
