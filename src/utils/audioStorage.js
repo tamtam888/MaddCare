@@ -22,7 +22,7 @@ function openDB() {
 function closeQuietly(db) {
   try {
     db?.close?.();
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
 }
 
 export async function saveAudioBlob(audioId, blob) {
