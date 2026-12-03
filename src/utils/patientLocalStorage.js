@@ -38,7 +38,7 @@ function loadPatientsFromLocalStorage() {
       if (backupParsed && Array.isArray(backupParsed)) {
         return backupParsed.map(normalizePatientPreserve);
       }
-    } catch {}
+    } catch { /* Optional operation failed; retain existing fallback. */ }
     return [];
   }
 }
@@ -56,7 +56,7 @@ function safeWriteLocalBackup(patients) {
 
   try {
     window.localStorage.setItem(`${STORAGE_KEY}_backup`, json);
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
 }
 
 function openDb() {
@@ -95,7 +95,7 @@ function idbGet(key) {
         tx.onerror = () => {
           try {
             db.close();
-          } catch {}
+          } catch { /* Optional operation failed; retain existing fallback. */ }
         };
       })
   );
@@ -115,12 +115,12 @@ function idbSet(key, value) {
         tx.oncomplete = () => {
           try {
             db.close();
-          } catch {}
+          } catch { /* Optional operation failed; retain existing fallback. */ }
         };
         tx.onerror = () => {
           try {
             db.close();
-          } catch {}
+          } catch { /* Optional operation failed; retain existing fallback. */ }
         };
       })
   );
