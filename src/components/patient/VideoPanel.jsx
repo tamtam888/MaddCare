@@ -2,22 +2,20 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 
 export default function VideoPanel({ open, src, title = "Media", onClose }) {
+  if (!open) return null;
+  return <OpenVideoPanel key={src} src={src} title={title} onClose={onClose} />;
+}
+
+function OpenVideoPanel({ src, title, onClose }) {
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
-    if (open) setLoaded(false);
-  }, [open, src]);
-
-  useEffect(() => {
-    if (!open) return;
     const onKeyDown = (e) => {
       if (e.key === "Escape") onClose?.();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [onClose]);
 
   return (
     <div className="mc-media-overlay" role="dialog" aria-modal="true" aria-label={title}>
