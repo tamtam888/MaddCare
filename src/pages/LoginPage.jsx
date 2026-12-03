@@ -1,5 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { verifyTherapistCredentials } from "../therapists/therapistsStore";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -20,7 +19,6 @@ function digitsOnly(value) {
 }
 
 export default function LoginPage() {
-  const navigate = useNavigate();
   const { t, lang, setLang } = useLanguage();
 
   const [fullName, setFullName] = useState("");
@@ -69,7 +67,7 @@ export default function LoginPage() {
         localStorage.setItem(ROLE_KEY, resolvedRole);
         localStorage.setItem(THERAPIST_ID_KEY, digitsOnly(match.idNumber || match.id));
         localStorage.setItem(DISPLAY_NAME_KEY, normalize(match.fullName));
-      } catch {}
+      } catch { /* Preserve login fallback. */ }
 
       window.location.replace("/dashboard");
     } catch (err) {
