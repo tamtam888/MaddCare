@@ -158,7 +158,7 @@ export default function AppointmentDrawer({
   therapists = [],
 }) {
   const { t, lang } = useLanguage();
-  const list = Array.isArray(patients) ? patients : [];
+  const list = useMemo(() => Array.isArray(patients) ? patients : [], [patients]);
   const safeTherapists = Array.isArray(therapistOptions) ? therapistOptions : [];
   const activeTherapists = Array.isArray(therapists)
     ? therapists.filter((th) => th.active !== false)
