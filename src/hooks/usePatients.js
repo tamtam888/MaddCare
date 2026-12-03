@@ -9,7 +9,7 @@ import {
   hasMedplumSession,
 } from "../utils/fhirPatient.js";
 import { medplum } from "../medplumClient";
-import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { isSupabaseConfigured } from "../lib/supabase";
 
 import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "../utils/patientModel.js";
 import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet, idbSet } from "../utils/patientLocalStorage.js";
@@ -17,18 +17,9 @@ import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet
 import { APP_IDENTIFIER_SYSTEM, createIfMissing, ensureMedplumPatient, resolveAudioAttachment, carePlanItemToCarePlan, upsertPlayableMedia } from "../utils/patientMedplumService.js";
 import { getCurrentIdentity, filterPatientsByIdentity } from "../utils/patientIdentity.js";
 
-import { loadPatientsFromSupabase, upsertPatientToSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
+import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
 
-const SUPABASE_TABLE = "mc_patients";
-const SUPABASE_UPSERT_DEBOUNCE_MS = 900;
-
-function createDebouncer(delayMs) {
-  let t = null;
-  return (fn) => {
-    if (t) clearTimeout(t);
-    t = setTimeout(fn, delayMs);
-  };
-}
+import { usePatientCloudSync } from "./usePatientCloudSync.js";
 
 export function usePatients() {
   const [patients, setPatients] = useState([]);
@@ -38,101 +29,7 @@ export function usePatients() {
 
   const persistChainRef = useRef(Promise.resolve());
 
-  const cloudQueueRef = useRef(new Map());
-  const cloudDebounceRef = useRef(createDebouncer(SUPABASE_UPSERT_DEBOUNCE_MS));
-  const onlineRef = useRef(typeof navigator !== "undefined" ? navigator.onLine : true);
-
-  const enqueueCloudUpsert = (patient) => {
-    const idNumber = trimId(patient?.idNumber);
-    if (!idNumber) return;
-    cloudQueueRef.current.set(idNumber, normalizePatientPreserve({ ...patient, idNumber }));
-    setCloudSyncStatus(prev => ({ ...prev, [idNumber]: 'pending' }));
-
-    cloudDebounceRef.current(async () => {
-      if (!onlineRef.current) return;
-
-      const batch = Array.from(cloudQueueRef.current.values());
-      if (!batch.length) return;
-      cloudQueueRef.current.clear();
-
-      const payload = batch.map((p) => ({
-        id_number: trimId(p.idNumber),
-        data: p,
-        therapist_id: p.therapistId || null,
-        allowed_therapists: ensureArray(p.allowedTherapists),
-        updated_at: new Date().toISOString(),
-      }));
-
-      const { error } = await supabase.from(SUPABASE_TABLE).upsert(payload, { onConflict: "id_number" });
-
-      if (error) {
-        for (const p of batch) cloudQueueRef.current.set(trimId(p.idNumber), p);
-        console.error("[patients] sync to cloud failed:", error);
-        setCloudSyncStatus(prev => {
-          const next = { ...prev };
-          for (const p of batch) next[trimId(p.idNumber)] = 'error';
-          return next;
-        });
-      } else {
-        console.log(`[patients] synced ${batch.length} patient(s) to cloud`);
-        setCloudSyncStatus(prev => {
-          const next = { ...prev };
-          for (const p of batch) next[trimId(p.idNumber)] = 'ok';
-          return next;
-        });
-      }
-    });
-  };
-
-  useEffect(() => {
-    const onOnline = () => {
-      onlineRef.current = true;
-      cloudDebounceRef.current(async () => {
-        const batch = Array.from(cloudQueueRef.current.values());
-        if (!batch.length) return;
-        cloudQueueRef.current.clear();
-
-        const payload = batch.map((p) => ({
-          id_number: trimId(p.idNumber),
-          data: p,
-          therapist_id: p.therapistId || null,
-          allowed_therapists: ensureArray(p.allowedTherapists),
-          updated_at: new Date().toISOString(),
-        }));
-
-        const { error } = await supabase.from(SUPABASE_TABLE).upsert(payload, { onConflict: "id_number" });
-
-        if (error) {
-          for (const p of batch) cloudQueueRef.current.set(trimId(p.idNumber), p);
-          console.error("[patients] sync to cloud failed (reconnect flush):", error);
-          setCloudSyncStatus(prev => {
-            const next = { ...prev };
-            for (const p of batch) next[trimId(p.idNumber)] = 'error';
-            return next;
-          });
-        } else {
-          console.log(`[patients] synced ${batch.length} patient(s) to cloud (reconnect flush)`);
-          setCloudSyncStatus(prev => {
-            const next = { ...prev };
-            for (const p of batch) next[trimId(p.idNumber)] = 'ok';
-            return next;
-          });
-        }
-      });
-    };
-
-    const onOffline = () => {
-      onlineRef.current = false;
-    };
-
-    window.addEventListener("online", onOnline);
-    window.addEventListener("offline", onOffline);
-
-    return () => {
-      window.removeEventListener("online", onOnline);
-      window.removeEventListener("offline", onOffline);
-    };
-  }, []);
+  const { cloudQueueRef, onlineRef, enqueueCloudUpsert } = usePatientCloudSync(setCloudSyncStatus);
 
   useEffect(() => {
     let cancelled = false;
