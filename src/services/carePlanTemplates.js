@@ -168,7 +168,7 @@ export async function syncSeedTemplatesToMedplum(medplum, seedTemplates) {
       await medplum.createResource(baseResource);
       created++;
     } catch (e) {
-      // eslint-disable-next-line no-console
+
       console.error("Seed template sync failed", { seedKey, title, error: e });
       throw e;
     }
