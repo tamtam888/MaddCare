@@ -122,7 +122,7 @@ export function loadPatientsFromStorage() {
         try {
           writeAll(normalized);
           if (isDev) console.log(`[patientStorage] Migrated from ${key} -> ${STORAGE_KEY}`);
-        } catch {}
+        } catch { /* Optional operation failed; retain existing fallback. */ }
         return normalized;
       }
     }
