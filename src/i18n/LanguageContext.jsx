@@ -1,16 +1,11 @@
 // src/i18n/LanguageContext.jsx
-import { createContext, useContext, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { LANGUAGES, t as translate } from './translations';
 
 const STORAGE_KEY = 'mc_ui_lang';
 
-const LanguageContext = createContext({
-  lang: 'en',
-  dir: 'ltr',
-  setLang: () => {},
-  t: (key) => key,
-  languages: LANGUAGES,
-});
+import { LanguageContext } from './languageState';
+export { useLanguage } from './languageState';
 
 export function LanguageProvider({ children }) {
   const [lang, setLangState] = useState(() => {
@@ -24,7 +19,7 @@ export function LanguageProvider({ children }) {
         document.documentElement.setAttribute('lang', match.code);
         return stored;
       }
-    } catch {}
+    } catch { /* Language remains available without persistent storage. */ }
     return 'en';
   });
 
@@ -34,7 +29,7 @@ export function LanguageProvider({ children }) {
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, lang);
-    } catch {}
+    } catch { /* Language remains available without persistent storage. */ }
     document.documentElement.setAttribute('dir', dir);
     document.documentElement.setAttribute('lang', lang);
   }, [lang, dir]);
@@ -45,7 +40,7 @@ export function LanguageProvider({ children }) {
     }
   };
 
-  const tFn = (key) => translate(lang, key);
+  const tFn = useCallback((key) => translate(lang, key), [lang]);
 
   return (
     <LanguageContext.Provider value={{ lang, dir, setLang, t: tFn, languages: LANGUAGES }}>
@@ -54,6 +49,4 @@ export function LanguageProvider({ children }) {
   );
 }
 
-export function useLanguage() {
-  return useContext(LanguageContext);
-}
+
