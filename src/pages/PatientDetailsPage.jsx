@@ -26,17 +26,6 @@ import { formatDateDMY } from '../utils/dateFormat';
 const MEDIA_APP_BASE_URL =
   import.meta.env.VITE_MEDIA_APP_BASE_URL || "https://maddvideo.vercel.app";
 
-function buildMediaUrl({ medplumPatientId, patientId, lang }) {
-  const params = new URLSearchParams();
-
-  if (patientId) params.set("patientId", String(patientId).trim());
-  if (medplumPatientId) params.set("medplumPatientId", String(medplumPatientId).trim());
-  if (lang) params.set("lang", lang);
-
-  const qs = params.toString();
-  return `${MEDIA_APP_BASE_URL}/patients${qs ? `?${qs}` : ""}`;
-}
-
 function buildIntakeUrl(patientId, patientName, therapistId, activeIds = [], lang, discipline = '') {
   if (!patientId) return null;
   const id = String(patientId).trim();
@@ -70,7 +59,6 @@ export default function PatientDetailsPage({
   onUpdatePatient,
   cloudSyncStatusFor,
   handleSelectPatient,
-  handleSaveTranscription,
   handleDeleteReport,
   handleExportPatients,
   handleImportPatients,
@@ -168,32 +156,6 @@ export default function PatientDetailsPage({
     if (typeof handleExportPatients === "function") handleExportPatients();
   };
 
-  const onSaveTranscriptionLocal = useCallback(
-    (payloadOrPatientId, maybeText, maybeAudioId) => {
-      const patientId = editablePatient?.idNumber;
-      if (!patientId) return;
-
-      let text = "";
-      let audioId = null;
-
-      if (typeof payloadOrPatientId === "object" && payloadOrPatientId) {
-        text = String(payloadOrPatientId.text || "").trim();
-        audioId = payloadOrPatientId.audioId || null;
-      } else {
-        text = String(maybeText || "").trim();
-        audioId = maybeAudioId || null;
-      }
-
-      if (!text && !audioId) return;
-
-      handleSelectPatient?.(patientId);
-      if (typeof handleSaveTranscription === "function") {
-        handleSaveTranscription(patientId, text, audioId || null);
-      }
-    },
-    [editablePatient?.idNumber, handleSelectPatient, handleSaveTranscription]
-  );
-
   const medplumPatientId = useMemo(
     () => (editablePatient ? pickMedplumPatientId(editablePatient) : ""),
     [editablePatient]
@@ -240,15 +202,6 @@ export default function PatientDetailsPage({
     [patients]
   );
 
-  const mediaUrl = useMemo(
-    () =>
-      buildMediaUrl({
-        medplumPatientId,
-        patientId: localPatientId,
-        lang,
-      }),
-    [medplumPatientId, localPatientId, lang]
-  );
 
   const handleStartIntake = () => {
     const discipline = editablePatient?.primaryCareDiscipline || '';
