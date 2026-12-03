@@ -143,7 +143,14 @@ function buildSuggestions(list, query) {
   return Array.from(uniqueById.values()).slice(0, 30);
 }
 
-export default function AppointmentDrawer({
+export default function AppointmentDrawer(props) {
+  if (!props.open) return null;
+  const initial = props.initialValues;
+  const key = initial?.id ?? `${props.mode}:${initial?.patientId ?? ''}:${initial?.start ?? ''}`;
+  return <AppointmentDrawerContent key={key} {...props} />;
+}
+
+function AppointmentDrawerContent({
   open,
   mode,
   patients = [],
@@ -195,7 +202,10 @@ export default function AppointmentDrawer({
   const notesValue = useWatch({ control, name: "notes" });
   const therapistIdValue = useWatch({ control, name: "therapistId" });
 
-  const [query, setQuery] = useState("");
+  const [queryOverride, setQuery] = useState(null);
+  const initialPatientId = digitsOnly(initialValues?.patientId ?? "");
+  const initialPatient = list.find((p) => getPatientIdNumber(p) === initialPatientId);
+  const query = queryOverride ?? (initialPatientId ? (initialPatient ? getPatientLabel(initialPatient) : initialPatientId) : "");
 
   const resolution = useMemo(() => resolvePatient(list, query, t), [list, query, t]);
   const suggestions = useMemo(() => buildSuggestions(list, query), [list, query]);
@@ -218,19 +228,6 @@ export default function AppointmentDrawer({
       notes: initialValues?.notes || "",
     });
   }, [open, initialValues, reset, isAdmin, currentTherapistId]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const pid = initialValues?.patientId ? digitsOnly(initialValues.patientId) : "";
-    if (pid) {
-      const p = list.find((x) => getPatientIdNumber(x) === pid) || null;
-      setQuery(p ? getPatientLabel(p) : pid);
-      return;
-    }
-
-    setQuery("");
-  }, [open, initialValues, list]);
 
   useEffect(() => {
     if (!open) return;
