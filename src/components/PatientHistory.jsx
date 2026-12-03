@@ -141,6 +141,7 @@ function AudioFromId({ audioId }) {
 
   useEffect(() => {
     let revokeUrl = "";
+    let cancelled = false;
 
     async function run() {
       setError("");
@@ -149,6 +150,7 @@ function AudioFromId({ audioId }) {
 
       try {
         const blob = await loadAudioBlob(audioId);
+        if (cancelled) return;
         if (!blob) {
           setError(t('audioFileNotFound'));
           return;
@@ -157,16 +159,17 @@ function AudioFromId({ audioId }) {
         revokeUrl = url;
         setSrc(url);
       } catch {
-        setError(t('audioLoadFailed'));
+        if (!cancelled) setError(t('audioLoadFailed'));
       }
     }
 
     run();
 
     return () => {
+      cancelled = true;
       if (revokeUrl) URL.revokeObjectURL(revokeUrl);
     };
-  }, [audioId]);
+  }, [audioId, t]);
 
   if (error) return <div className="history-summary history-summary-audio-only">{error}</div>;
   if (!src) return null;
