@@ -63,3 +63,15 @@ async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
 
 
 export { loadPatientsFromSupabase, upsertPatientToSupabase, deletePatientFromSupabase };
+
+export async function upsertPatientBatch(batch) {
+  const payload = batch.map((p) => ({
+    id_number: trimId(p.idNumber),
+    data: p,
+    therapist_id: p.therapistId || null,
+    allowed_therapists: ensureArray(p.allowedTherapists),
+    updated_at: new Date().toISOString(),
+  }));
+  const { error } = await supabase.from(SUPABASE_TABLE).upsert(payload, { onConflict: "id_number" });
+  if (error) throw error;
+}
