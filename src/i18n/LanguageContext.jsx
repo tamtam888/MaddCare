@@ -5,7 +5,6 @@ import { LANGUAGES, t as translate } from './translations';
 const STORAGE_KEY = 'mc_ui_lang';
 
 import { LanguageContext } from './languageState';
-export { useLanguage } from './languageState';
 
 export function LanguageProvider({ children }) {
   const [lang, setLangState] = useState(() => {
