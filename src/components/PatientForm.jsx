@@ -39,7 +39,7 @@ function parseDMYToISODateOnly(dmy) {
   const s = String(dmy || "").trim();
   if (!s) return "";
 
-  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
   if (!m) return "";
 
   const dd = Number(m[1]);
