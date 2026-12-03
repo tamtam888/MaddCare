@@ -117,7 +117,7 @@ export default function PatientDetailsPage({
 
   useEffect(() => {
     if (idNumberParam) handleSelectPatient?.(idNumberParam);
-  }, [idNumberParam]);
+  }, [idNumberParam, handleSelectPatient]);
 
   const toggleHistorySelected = (entryId) => {
     const id = String(entryId || "");
@@ -206,10 +206,12 @@ export default function PatientDetailsPage({
 
   useEffect(() => {
     if (!localPatientId || !therapistId) return;
+    let cancelled = false;
     getLatestIntakeForPatient(localPatientId, therapistId, isAdmin)
-      .then(setLatestIntake)
-      .catch(() => {});
-  }, [localPatientId, therapistId]);
+      .then((data) => { if (!cancelled) setLatestIntake(data); })
+      .catch(() => { if (!cancelled) setLatestIntake(null); });
+    return () => { cancelled = true; };
+  }, [localPatientId, therapistId, isAdmin]);
 
   const handleViewIntake = useCallback(() => {
     if (showIntakeDetail) {
