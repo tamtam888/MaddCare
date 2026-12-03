@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { trimId } from "../utils/fhirPatient.js";
 import { normalizePatientPreserve } from "../utils/patientModel.js";
 import { upsertPatientBatch } from "../utils/patientCloudService.js";
@@ -9,7 +9,9 @@ export function usePatientCloudSync(setCloudSyncStatus) {
   const timer = useRef(null);
   const running = useRef(false);
 
-  async function flush() {
+  const schedule = useCallback(function scheduleFlush() {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(async () => {
     if (!onlineRef.current || running.current || !cloudQueueRef.current.size) return;
     running.current = true;
     const batch = Array.from(cloudQueueRef.current.values());
@@ -39,21 +41,17 @@ export function usePatientCloudSync(setCloudSyncStatus) {
     } finally {
       running.current = false;
     }
-    if (cloudQueueRef.current.size) schedule();
-  }
+    if (cloudQueueRef.current.size) scheduleFlush();
+    }, 900);
+  }, [setCloudSyncStatus]);
 
-  function schedule() {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(flush, 900);
-  }
-
-  function enqueueCloudUpsert(patient) {
+  const enqueueCloudUpsert = useCallback((patient) => {
     const id = trimId(patient?.idNumber);
     if (!id) return;
     cloudQueueRef.current.set(id, normalizePatientPreserve({ ...patient, idNumber: id }));
     setCloudSyncStatus(prev => ({ ...prev, [id]: "pending" }));
     schedule();
-  }
+  }, [schedule, setCloudSyncStatus]);
 
   useEffect(() => {
     const onOnline = () => { onlineRef.current = true; schedule(); };
@@ -65,7 +63,7 @@ export function usePatientCloudSync(setCloudSyncStatus) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, []);
+  }, [schedule]);
 
   return { cloudQueueRef, onlineRef, enqueueCloudUpsert };
 }
