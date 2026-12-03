@@ -7,6 +7,7 @@ import { medplum } from "../medplumClient";
 import {
   loadCarePlanTemplatesEnsured,
   syncSeedTemplatesToMedplum,
+  syncCustomTemplateToMedplum,
 } from "../services/carePlanTemplates";
 import { listExercises, seedLocalExercisesOnce, upsertLocalExercise, archiveLocalExercise } from "../services/exerciseLibrary";
 
