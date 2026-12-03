@@ -25,7 +25,7 @@ function readDisplayNameFallback({ role, therapistId }) {
       const v = localStorage.getItem(k);
       if (v && normalize(v)) return normalize(v);
     }
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
   if (String(role || "").toLowerCase() === "admin") return "Admin";
   if (normalize(therapistId)) return normalize(therapistId);
   return "User";
@@ -41,7 +41,7 @@ function Sidebar() {
   const handleSignOut = () => {
     try {
       localStorage.removeItem("mc_logged_in");
-    } catch {}
+    } catch { /* Optional operation failed; retain existing fallback. */ }
     setRole("therapist");
     setTherapistId("local-therapist");
     navigate("/login", { replace: true });
