@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ensureArray,
   trimId,
@@ -25,12 +25,12 @@ export function usePatients() {
 
   // Resolve updates once, outside React's replayable state updater.
   // The ref holds the latest snapshot even before React renders again.
-  const setPatients = (updater) => {
+  const setPatients = useCallback((updater) => {
     const next = typeof updater === "function" ? updater(patientsRef.current) : updater;
     patientsRef.current = next;
     setPatientsState(next);
     return next;
-  };
+  }, []);
   const [editingPatient, setEditingPatient] = useState(null);
   const [selectedPatientIdNumber, setSelectedPatientIdNumber] = useState(null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
@@ -38,6 +38,22 @@ export function usePatients() {
   const persistChainRef = useRef(Promise.resolve());
 
   const { cloudQueueRef, onlineRef, enqueueCloudUpsert } = usePatientCloudSync(setCloudSyncStatus);
+
+  const persistPatients = useCallback((nextPatients) => {
+    const safe = Array.isArray(nextPatients) ? nextPatients.map(normalizePatientPreserve) : [];
+
+    persistChainRef.current = persistChainRef.current
+      .then(async () => {
+        try {
+          await idbSet(KV_PATIENTS, safe);
+        } catch (error) {
+          console.error("[patients] local persistence failed", error);
+        } finally {
+          safeWriteLocalBackup(safe);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -132,37 +148,21 @@ export function usePatients() {
     }
 
     loadFromIdbOrMigrate().then(() => {
-      loadFromCloudAndMerge();
+      if (!cancelled) loadFromCloudAndMerge();
     });
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [enqueueCloudUpsert, onlineRef, persistPatients, setPatients]);
 
   const findPatientById = (idNumber) =>
     patientsRef.current.find((p) => trimId(p.idNumber) === trimId(idNumber)) || null;
 
-  const selectedPatient = findPatientById(selectedPatientIdNumber);
+  const selectedPatient = patients.find((p) => trimId(p.idNumber) === trimId(selectedPatientIdNumber)) || null;
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
     : "";
-
-  const persistPatients = (nextPatients) => {
-    const safe = Array.isArray(nextPatients) ? nextPatients.map(normalizePatientPreserve) : [];
-
-    persistChainRef.current = persistChainRef.current
-      .then(async () => {
-        try {
-          await idbSet(KV_PATIENTS, safe);
-        } catch (error) {
-          console.error("[patients] local persistence failed", error);
-        } finally {
-          safeWriteLocalBackup(safe);
-        }
-      })
-      .catch(() => {});
-  };
 
   const updatePatientsWithSave = (updater) => {
     setPatients((prev) => {
