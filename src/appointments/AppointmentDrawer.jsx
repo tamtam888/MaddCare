@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { appointmentInputSchema, AppointmentStatus } from "./appointmentSchema";
 import { toISODateTimeLocalInput, fromISODateTimeLocalInput } from "../utils/dateFormat";
@@ -181,7 +181,7 @@ export default function AppointmentDrawer({
     register,
     handleSubmit,
     reset,
-    watch,
+    control,
     setValue,
     trigger,
     setError,
@@ -189,11 +189,11 @@ export default function AppointmentDrawer({
     formState: { errors, isSubmitting },
   } = form;
 
-  const patientIdValue = watch("patientId");
-  const startValue = watch("start");
-  const endValue = watch("end");
-  const notesValue = watch("notes");
-  const therapistIdValue = watch("therapistId");
+  const patientIdValue = useWatch({ control, name: "patientId" });
+  const startValue = useWatch({ control, name: "start" });
+  const endValue = useWatch({ control, name: "end" });
+  const notesValue = useWatch({ control, name: "notes" });
+  const therapistIdValue = useWatch({ control, name: "therapistId" });
 
   const [query, setQuery] = useState("");
 
