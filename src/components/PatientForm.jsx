@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import "./PatientForm.css";
 import { formatDateDMY } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -127,22 +127,17 @@ function normalizeInitialValues(initialValues) {
 }
 
 function PatientForm({ isOpen, onClose, onSubmit, initialValues }) {
+  if (!isOpen) return null;
+  return <PatientFormContent key={initialValues?.idNumber ?? initialValues?.id ?? 'new'} onClose={onClose} onSubmit={onSubmit} initialValues={initialValues} />;
+}
+
+function PatientFormContent({ onClose, onSubmit, initialValues }) {
   const { t } = useLanguage();
-  const [values, setValues] = useState(defaultValues);
+  const [values, setValues] = useState(() => normalizeInitialValues(initialValues));
   const [errors, setErrors] = useState({});
 
   const todayISO = useMemo(() => toISODateOnly(new Date()), []);
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    if (initialValues) {
-      setValues(normalizeInitialValues(initialValues));
-    } else {
-      setValues(defaultValues);
-    }
-    setErrors({});
-  }, [initialValues, isOpen]);
 
   function handleChange(e) {
     const { name, value } = e.target;
