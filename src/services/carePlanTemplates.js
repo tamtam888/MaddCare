@@ -79,12 +79,12 @@ async function isMedplumLoggedIn(medplum) {
   try {
     const token = typeof medplum.getAccessToken === "function" ? medplum.getAccessToken() : null;
     if (token && String(token).trim().length > 10) return true;
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
 
   try {
     const profile = typeof medplum.getProfile === "function" ? medplum.getProfile() : null;
     if (profile && profile.resourceType) return true;
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
 
   return false;
 }
