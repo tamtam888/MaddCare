@@ -246,7 +246,7 @@ function PatientFormContent({ onClose, onSubmit, initialValues }) {
     onSubmit?.(prepared);
   }
 
-  if (!isOpen) return null;
+
 
   const dobPreview = values.dob ? formatDateDMY(values.dob) : (values.dobText ? formatDateDMY(values.dobText) : "");
 
