@@ -32,6 +32,19 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run build
         if: ${{ !cancelled() }}
+      - name: Install Chromium for isolated smoke tests
+        run: npx playwright install --with-deps chromium
+      - name: Smoke-test the production build (no live services)
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          npx playwright test tests/pilot-smoke.spec.js --project=chromium --reporter=line --retries=0
       - name: Audit production dependencies
         run: npm audit --omit=dev
         if: ${{ !cancelled() }}
