@@ -19,28 +19,17 @@ function parseStorageData(raw) {
 
 function loadPatientsFromLocalStorage() {
   if (typeof window === "undefined") return [];
-  try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    const parsed = parseStorageData(raw);
-    if (parsed && parsed.length > 0) return parsed.map(normalizePatientPreserve);
-
-    const backupRaw = window.localStorage.getItem(`${STORAGE_KEY}_backup`);
-    const backupParsed = parseStorageData(backupRaw);
-    if (backupParsed && backupParsed.length > 0) {
-      return backupParsed.map(normalizePatientPreserve);
-    }
-
-    return [];
-  } catch {
+  // The primary key is a legacy import/migration source. The backup is
+  // written after each committed IndexedDB save, including intentional [].
+  for (const key of [`${STORAGE_KEY}_backup`, STORAGE_KEY]) {
     try {
-      const backupRaw = window.localStorage.getItem(`${STORAGE_KEY}_backup`);
-      const backupParsed = parseStorageData(backupRaw);
-      if (backupParsed && Array.isArray(backupParsed)) {
-        return backupParsed.map(normalizePatientPreserve);
-      }
-    } catch { /* Optional operation failed; retain existing fallback. */ }
-    return [];
+      const parsed = parseStorageData(window.localStorage.getItem(key));
+      if (parsed !== null) return parsed.map(normalizePatientPreserve);
+    } catch {
+      // Try the other recovery source without modifying either key.
+    }
   }
+  return [];
 }
 
 function safeWriteLocalBackup(patients) {
@@ -88,14 +77,15 @@ function idbGet(key) {
         const store = tx.objectStore(STORE_KV);
         const req = store.get(key);
 
-        req.onsuccess = () => resolve(req.result ?? null);
-        req.onerror = () => reject(req.error || new Error("IndexedDB get failed"));
-
-        tx.oncomplete = () => db.close();
-        tx.onerror = () => {
-          try {
-            db.close();
-          } catch { /* Optional operation failed; retain existing fallback. */ }
+        let value = null;
+        req.onsuccess = () => { value = req.result ?? null; };
+        tx.oncomplete = () => {
+          db.close();
+          resolve(value);
+        };
+        tx.onabort = tx.onerror = () => {
+          db.close();
+          reject(tx.error || req.error || new Error("IndexedDB read failed"));
         };
       })
   );

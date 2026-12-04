@@ -5,7 +5,7 @@ import { usePatients } from "./usePatients.js";
 import { usePatientState } from "./usePatientState.js";
 import PatientHistory from "../components/PatientHistory.jsx";
 import CarePlanSection from "../components/CarePlanSection.jsx";
-import { idbGet, idbSet } from "../utils/patientLocalStorage.js";
+import { idbGet, idbSet, loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
 import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
 import { ensureMedplumPatient } from "../utils/patientMedplumService.js";
 import { medplum } from "../medplumClient";
@@ -52,6 +52,8 @@ function deferred() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  idbSet.mockReset().mockResolvedValue(true);
+  loadPatientsFromLocalStorage.mockReset().mockReturnValue([]);
   localStorage.clear();
   localStorage.setItem("mc_therapistId", "test-owner");
   vi.spyOn(window, "alert").mockImplementation(() => {});
@@ -335,5 +337,75 @@ describe("durable offline patient edits (synthetic IndexedDB and cloud)", () => 
       "patients_v1", expect.any(Array),
       [["patients_pending_v1:test-owner:therapist", { version: 1, entries }]],
     );
+  });
+});
+
+describe("local recovery safeguards", () => {
+  it("does not resurrect legacy records when IndexedDB contains an intentionally empty list", async () => {
+    idbGet.mockImplementation(async key => key === "patients_v1" ? [] : null);
+    loadPatientsFromLocalStorage.mockReturnValue([alpha]);
+    loadPatientsFromSupabase.mockResolvedValue([]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.localStorageStatus).toBe("ready"));
+    await waitFor(() => expect(idbSet).toHaveBeenCalled());
+    expect(result.current.patients).toEqual([]);
+    expect(loadPatientsFromLocalStorage).not.toHaveBeenCalled();
+    expect(idbSet.mock.lastCall[1]).toEqual([]);
+  });
+
+  it("does not erase another therapist's cached records when saving the visible list", async () => {
+    const hidden = { id: "hidden-record", idNumber: "synthetic-hidden", firstName: "Other therapist", therapistId: "other-owner" };
+    idbGet.mockImplementation(async key => key === "patients_v1" ? [alpha, beta, hidden] : null);
+    const { result } = await renderReadyPatients();
+    await act(async () => { await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0102" }); });
+    await waitFor(() => expect(idbSet.mock.lastCall[1]).toEqual(expect.arrayContaining([
+      expect.objectContaining({ idNumber: hidden.idNumber, therapistId: "other-owner" }),
+      expect.objectContaining({ idNumber: alpha.idNumber, phone: "555-0102" }),
+    ])));
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([alpha.idNumber, beta.idNumber]);
+  });
+
+  it("blocks cloud merge and cache writes after a journal read failure", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    idbGet.mockImplementation(async key => {
+      if (key === "patients_v1") return [alpha, beta];
+      throw new Error("Synthetic journal read failure");
+    });
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.localStorageStatus).toBe("error"));
+    expect(result.current.patients).toHaveLength(2);
+    expect(loadPatientsFromSupabase).not.toHaveBeenCalled();
+    expect(idbSet).not.toHaveBeenCalled();
+    await act(async () => { await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0102" }); });
+    expect(idbSet).not.toHaveBeenCalled();
+    expect(result.current.localStorageStatus).toBe("error");
+  });
+
+  it("reports an unsuccessful save and retains the last committed backup", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { result } = await renderReadyPatients();
+    await waitFor(() => expect(safeWriteLocalBackup).toHaveBeenCalled());
+    safeWriteLocalBackup.mockClear();
+    idbSet.mockRejectedValueOnce(new Error("Synthetic storage quota error"));
+    await act(async () => { await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0102" }); });
+    await waitFor(() => expect(result.current.localStorageStatus).toBe("error"));
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error");
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0102");
+    expect(safeWriteLocalBackup).not.toHaveBeenCalled();
+  });
+
+  it("does not bypass a known conflict when the user edits the same record again", async () => {
+    const localEdit = { ...alpha, phone: "555-0101" };
+    const entries = [{ revision: "test-revision", base: alpha, patient: localEdit }];
+    idbGet.mockImplementation(async key => key === "patients_v1" ? [localEdit, beta] : { version: 1, entries });
+    loadPatientsFromSupabase.mockResolvedValue([{ ...alpha, phone: "555-0199" }, beta]);
+    const { result } = await renderReadyPatients();
+    await waitFor(() => expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error"));
+    await act(async () => { await result.current.handleUpdatePatientInline(alpha.idNumber, { email: "synthetic@example.invalid" }); });
+    await waitFor(() => expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error"));
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({
+      phone: "555-0101", email: "synthetic@example.invalid",
+    });
+    expect(idbSet.mock.lastCall[2][0][1].entries[0].patient.email).toBe("synthetic@example.invalid");
   });
 });

@@ -2,7 +2,7 @@ import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { get, set } from "idb-keyval";
 import { usePatients } from "./hooks/usePatients";
-import { LanguageProvider } from "./i18n/LanguageContext";
+import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 
 import PrivacyGate from "./components/PrivacyGate";
 
@@ -105,6 +105,18 @@ function SimplePage({ title, text }) {
     <div className="page-placeholder">
       <h1 className="page-placeholder-title">{title}</h1>
       <p className="page-placeholder-text">{text}</p>
+    </div>
+  );
+}
+
+function PatientStorageNotice({ status }) {
+  const { lang } = useLanguage();
+  if (status !== "error") return null;
+  return (
+    <div role="alert" className="trial-warning-banner">
+      {lang === "he"
+        ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
+        : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving."}
     </div>
   );
 }
@@ -228,6 +240,9 @@ function App() {
 
   const RequireAuth = ({ element }) => {
     if (!isLoggedIn()) return <Navigate to="/login" replace />;
+    if (patientsState.localStorageStatus === "loading") {
+      return <div className="app-loading" role="status">Loading saved patients...</div>;
+    }
     return element;
   };
 
@@ -242,6 +257,7 @@ function App() {
       {loggedIn && !isLoginRoute ? <Sidebar /> : null}
 
       <div className="app-main-area">
+        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} />}
         {loggedIn && !isLoginRoute && trialDaysLeft !== null && trialDaysLeft <= 7 && !trialExpired ? (
           <div className="trial-warning-banner">
             ⏳ Trial: {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left — contact us to continue your subscription.

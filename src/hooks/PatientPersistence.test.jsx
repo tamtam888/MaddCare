@@ -40,6 +40,24 @@ describe("local patient storage regression", () => {
     expect(loadPatientsFromLocalStorage()[0]).toMatchObject(syntheticPatient);
   });
 
+  it("prefers the last successful backup to the older legacy primary", () => {
+    localStorage.setItem("patients", JSON.stringify([{ ...syntheticPatient, firstName: "Old" }]));
+    safeWriteLocalBackup([{ ...syntheticPatient, firstName: "Latest" }]);
+    expect(loadPatientsFromLocalStorage()[0].firstName).toBe("Latest");
+  });
+
+  it("respects an intentionally empty backup rather than reviving legacy records", () => {
+    localStorage.setItem("patients", JSON.stringify([syntheticPatient]));
+    safeWriteLocalBackup([]);
+    expect(loadPatientsFromLocalStorage()).toEqual([]);
+  });
+
+  it("uses the original primary if the backup is malformed", () => {
+    localStorage.setItem("patients", JSON.stringify([syntheticPatient]));
+    localStorage.setItem("patients_backup", "{invalid json");
+    expect(loadPatientsFromLocalStorage()[0]).toMatchObject(syntheticPatient);
+  });
+
   it("restores a valid backup when primary JSON is malformed", () => {
     localStorage.setItem("patients", "{invalid json");
     safeWriteLocalBackup([syntheticPatient]);
