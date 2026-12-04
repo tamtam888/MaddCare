@@ -883,48 +883,60 @@ export function usePatients() {
       return;
     }
 
+    // Capture only which records were requested, not a replacement patient list.
+    const requested = getPatients().map(p => ({ idNumber: trimId(p.idNumber), id: p.id }));
     const confirmSync = confirm(
-      `This will sync ${patients.length} patients and all their history/reports/care plans to Medplum. Continue?`
+      `This will sync ${requested.length} patients and all their history/reports/care plans to Medplum. Continue?`
     );
     if (!confirmSync) return;
 
-    const updatedPatients = [...patients];
     let successCount = 0;
     let errorCount = 0;
+    let skippedCount = 0;
     const errors = [];
 
-    for (let i = 0; i < updatedPatients.length; i++) {
-      const p = updatedPatients[i];
-      const idNumber = trimId(p.idNumber);
-      if (!idNumber) continue;
+    for (const target of requested) {
+      const current = findPatientById(target.idNumber);
+      if (!current || current.id !== target.id) {
+        skippedCount++;
+        continue;
+      }
 
-      updatedPatients[i] = { ...p, medplumSyncStatus: "syncing" };
+      // A completed request must not replace newer clinical or demographic data.
+      // Do not insert a record that has been removed while awaiting the network.
+      const patchSyncStatus = (patch) => {
+        updatePatientsWithSave(prev => prev.map(p =>
+          trimId(p.idNumber) === target.idNumber && p.id === target.id
+            ? { ...p, ...patch }
+            : p
+        ));
+      };
 
+      patchSyncStatus({ medplumSyncStatus: "syncing" });
       try {
-        const medplumId = await syncOnePatientToMedplum(updatedPatients[i]);
-        updatedPatients[i] = {
-          ...updatedPatients[i],
+        const medplumId = await syncOnePatientToMedplum(current);
+        patchSyncStatus({
           medplumId,
           medplumSyncedAt: new Date().toISOString(),
           medplumSyncStatus: "ok",
-        };
+        });
         successCount++;
       } catch (e) {
-        updatedPatients[i] = { ...updatedPatients[i], medplumSyncStatus: "error" };
+        patchSyncStatus({ medplumSyncStatus: "error" });
         errorCount++;
-        errors.push(`${p.firstName} ${p.lastName}: ${e?.message || "Unknown error"}`);
+        errors.push(e?.message || "Unknown error");
       }
     }
 
-    updatePatientsWithSave(updatedPatients);
+    const skippedSummary = skippedCount ? ` Skipped: ${skippedCount}.` : "";
 
     if (errorCount > 0) {
       console.error("[handleSyncAllToMedplum] Errors:", errors);
-      alert(`Full sync finished. Success: ${successCount}. Failed: ${errorCount}. See console.`);
+      alert(`Full sync finished. Success: ${successCount}. Failed: ${errorCount}.${skippedSummary} See console.`);
       return;
     }
 
-    alert(`Full sync finished. Success: ${successCount}.`);
+    alert(`Full sync finished. Success: ${successCount}.${skippedSummary}`);
   };
 
   const cloudSyncStatusFor = (idNumber) =>
