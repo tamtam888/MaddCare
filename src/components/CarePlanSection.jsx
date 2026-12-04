@@ -94,7 +94,7 @@ function buildCarePlanDescription(draft, t) {
   return parts.join(" | ");
 }
 
-export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePlanEntry }) {
+export default function CarePlanSection({ patient, onUpdatePatient, onPatchPatient, onSaveCarePlanEntry }) {
   const fileRef = useRef(null);
   const draft = patient?.carePlanDraft || null;
 
@@ -121,10 +121,16 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
   }, [draft]);
 
   function updateDraft(nextDraft) {
-    onUpdatePatient?.({
-      ...patient,
-      carePlanDraft: nextDraft,
-    });
+    if (onPatchPatient) {
+      onPatchPatient(current => ({
+        carePlanDraft: typeof nextDraft === "function" ? nextDraft(current.carePlanDraft) : nextDraft,
+      }));
+    } else {
+      onUpdatePatient?.({
+        ...patient,
+        carePlanDraft: typeof nextDraft === "function" ? nextDraft(draft) : nextDraft,
+      });
+    }
   }
 
   function createDraft() {
@@ -177,36 +183,25 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
     downloadFhirJson(filename, bundle);
   }
 
-  function onGoalsChange(nextGoals) {
-    const next = {
-      ...(draft || {
+  function changeDraftField(field, value) {
+    updateDraft(current => ({
+      ...(current || {
         id: createId("cp"),
         title: "Care plan",
-        updatedAt: new Date().toISOString(),
         goals: [],
         exercises: [],
       }),
-      goals: nextGoals,
-      exercises: draft?.exercises || [],
+      [field]: value,
       updatedAt: new Date().toISOString(),
-    };
-    updateDraft(next);
+    }));
+  }
+
+  function onGoalsChange(nextGoals) {
+    changeDraftField("goals", nextGoals);
   }
 
   function onExercisesChange(nextExercises) {
-    const next = {
-      ...(draft || {
-        id: createId("cp"),
-        title: "Care plan",
-        updatedAt: new Date().toISOString(),
-        goals: [],
-        exercises: [],
-      }),
-      goals: draft?.goals || [],
-      exercises: nextExercises,
-      updatedAt: new Date().toISOString(),
-    };
-    updateDraft(next);
+    changeDraftField("exercises", nextExercises);
   }
 
   function handleSaveCarePlan() {
