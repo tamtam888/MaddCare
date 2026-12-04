@@ -1,13 +1,22 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePatients } from "./usePatients.js";
 import { usePatientState } from "./usePatientState.js";
+import PatientHistory from "../components/PatientHistory.jsx";
+import CarePlanSection from "../components/CarePlanSection.jsx";
 import { idbGet, idbSet } from "../utils/patientLocalStorage.js";
 import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
 import { ensureMedplumPatient } from "../utils/patientMedplumService.js";
 import { medplum } from "../medplumClient";
 
+vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: key => key, lang: "en" }) }));
+vi.mock("../components/CarePlanGoals", () => ({
+  default: ({ onChange }) => <button onClick={() => onChange([{ id: "new-goal" }])}>Change goals</button>,
+}));
+vi.mock("../components/CarePlanExercises", () => ({
+  default: ({ onChange }) => <button onClick={() => onChange([{ id: "new-exercise" }])}>Change exercises</button>,
+}));
 vi.mock("../medplumClient", () => ({ medplum: { getAccessToken: vi.fn() } }));
 vi.mock("../lib/supabase", () => ({ isSupabaseConfigured: true }));
 vi.mock("../utils/patientLocalStorage.js", () => ({
@@ -165,5 +174,111 @@ describe("bulk Medplum sync concurrency (mocked services)", () => {
       firstName: "Edited during failure", medplumSyncStatus: "error",
     });
     expect(result.current.patients.find(p => p.idNumber === beta.idNumber).medplumSyncStatus).toBe("ok");
+  });
+});
+
+describe("focused patient detail updates", () => {
+  it("preserves a newly attached report and its history when an earlier field callback runs", async () => {
+    const { result } = await renderReadyPatients();
+    const update = result.current.handleUpdatePatientInline;
+    medplum.getAccessToken.mockReturnValue(null);
+    await act(async () => {
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "report-1", name: "Synthetic report" });
+      await update(alpha.idNumber, { phone: "555-0100" });
+    });
+    const patient = result.current.patients.find(p => p.idNumber === alpha.idNumber);
+    expect(patient.phone).toBe("555-0100");
+    expect(patient.reports).toEqual([expect.objectContaining({ id: "report-1" })]);
+    expect(patient.history).toEqual([expect.objectContaining({ id: "report-1" })]);
+    expect(result.current.patients.find(p => p.idNumber === beta.idNumber).phone).not.toBe("555-0100");
+  });
+
+  it("composes functional patches from the same callback against the latest record", async () => {
+    const { result } = await renderReadyPatients();
+    const update = result.current.handleUpdatePatientInline;
+    await act(async () => {
+      await update(alpha.idNumber, { carePlanDraft: { id: "draft", goals: [], exercises: [] } });
+      await update(alpha.idNumber, p => ({ carePlanDraft: { ...p.carePlanDraft, goals: [{ id: "goal" }] } }));
+      await update(alpha.idNumber, p => ({ carePlanDraft: { ...p.carePlanDraft, exercises: [{ id: "exercise" }] } }));
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).carePlanDraft).toMatchObject({
+      goals: [{ id: "goal" }], exercises: [{ id: "exercise" }],
+    });
+  });
+
+  it("allows explicit clearing of draft, consent date, and the last history item", async () => {
+    const { result } = await renderReadyPatients();
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, {
+        carePlanDraft: { id: "draft" }, videoConsentGiven: true, videoConsentDate: "2026-01-01",
+        history: [{ id: "note" }], phone: "555-0100",
+      });
+      await result.current.handleUpdatePatientInline(alpha.idNumber, {
+        carePlanDraft: null, videoConsentGiven: false, videoConsentDate: null, history: [], phone: "",
+      });
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({
+      carePlanDraft: null, videoConsentGiven: false, videoConsentDate: null, history: [], phone: "",
+    });
+  });
+
+  it("ignores unrelated fields and does not change the selected patient", async () => {
+    const { result } = await renderReadyPatients();
+    act(() => result.current.handleSelectPatient(beta.idNumber));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, {
+        phone: "555-0100", therapistId: "unexpected-owner", idNumber: "unexpected-id",
+      });
+    });
+    expect(result.current.selectedPatient.idNumber).toBe(beta.idNumber);
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({
+      therapistId: "test-owner", idNumber: alpha.idNumber, phone: "555-0100",
+    });
+  });
+
+  it("does not recreate a removed patient from a late detail callback", async () => {
+    const { result } = await renderReadyPatients();
+    const update = result.current.handleUpdatePatientInline;
+    await act(async () => {
+      await result.current.handleDeletePatient(alpha.idNumber);
+      await update(alpha.idNumber, { phone: "555-0100" });
+    });
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+  });
+});
+
+describe("detail component mutation contracts", () => {
+  it("adds a history entry without dropping entries not yet visible in the component", () => {
+    const visible = { id: "old", type: "note", title: "Old note", date: "2026-01-01" };
+    const addedElsewhere = { id: "concurrent", type: "report", title: "New report", date: "2026-01-02" };
+    const onMutateHistory = vi.fn();
+    render(<PatientHistory history={[visible]} onMutateHistory={onMutateHistory} />);
+    fireEvent.click(screen.getByRole("button", { name: "historyAddEntry" }));
+    const mutate = onMutateHistory.mock.calls[0][0];
+    const next = mutate([visible, addedElsewhere]);
+    expect(next).toHaveLength(3);
+    expect(next).toEqual(expect.arrayContaining([visible, addedElsewhere]));
+  });
+
+  it("removes only the requested history entry from the latest list", () => {
+    const visible = { id: "old", type: "note", title: "Old note", date: "2026-01-01" };
+    const addedElsewhere = { id: "concurrent", type: "report", title: "New report", date: "2026-01-02" };
+    const onMutateHistory = vi.fn();
+    render(<PatientHistory history={[visible]} onMutateHistory={onMutateHistory} />);
+    fireEvent.click(screen.getByRole("button", { name: "deleteEntry" }));
+    expect(onMutateHistory.mock.calls[0][0]([visible, addedElsewhere])).toEqual([addedElsewhere]);
+  });
+
+  it("merges goals and exercises against the latest draft rather than rendered props", () => {
+    const patient = { ...alpha, carePlanDraft: { id: "draft", goals: [], exercises: [] } };
+    const onPatchPatient = vi.fn();
+    render(<CarePlanSection patient={patient} onPatchPatient={onPatchPatient} />);
+    fireEvent.click(screen.getByRole("button", { name: "Change goals" }));
+    fireEvent.click(screen.getByRole("button", { name: "Change exercises" }));
+    const withGoals = { ...patient, ...onPatchPatient.mock.calls[0][0](patient) };
+    const withBoth = { ...withGoals, ...onPatchPatient.mock.calls[1][0](withGoals) };
+    expect(withBoth.carePlanDraft).toMatchObject({
+      id: "draft", goals: [{ id: "new-goal" }], exercises: [{ id: "new-exercise" }],
+    });
   });
 });
