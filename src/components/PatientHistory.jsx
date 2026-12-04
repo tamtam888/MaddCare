@@ -177,7 +177,7 @@ function AudioFromId({ audioId }) {
   return <audio controls preload="metadata" src={src} />;
 }
 
-export default function PatientHistory({ patient, history, onChangeHistory, selectedIds, onToggleSelected }) {
+export default function PatientHistory({ patient, history, onChangeHistory, onMutateHistory, selectedIds, onToggleSelected }) {
   const [filterType, setFilterType] = useState("all");
   const [searchText, setSearchText] = useState("");
   const [editingId, setEditingId] = useState(null);
@@ -214,21 +214,23 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return [...entries].sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
   }, [allEntries, filterType, searchText]);
 
-  const emitChange = (next) => {
-    if (typeof onChangeHistory === "function") {
-      onChangeHistory(dedupeHistory(next));
+  const emitChange = (mutate) => {
+    if (typeof onMutateHistory === "function") {
+      onMutateHistory(mutate);
+    } else if (typeof onChangeHistory === "function") {
+      onChangeHistory(dedupeHistory(mutate(allEntries)));
     }
   };
 
   const handleAdd = () => {
     const entry = createEntry();
-    emitChange([entry, ...allEntries]);
+    emitChange(current => [entry, ...current]);
     setEditingId(entry.id);
     setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
   };
 
   const handleDelete = (id) => {
-    emitChange(allEntries.filter((e) => e?.id !== id));
+    emitChange(current => current.filter(e => e?.id !== id));
     if (editingId === id) {
       setEditingId(null);
       setDraft(null);
@@ -257,7 +259,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     };
     delete updatedEntry.dateInput;
 
-    emitChange(allEntries.map((e) => (e?.id === editingId ? updatedEntry : e)));
+    emitChange(current => current.map(e => e?.id === editingId ? { ...e, ...updatedEntry } : e));
 
     setEditingId(null);
     setDraft(null);
