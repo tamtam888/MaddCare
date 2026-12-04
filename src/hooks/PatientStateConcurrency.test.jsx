@@ -56,7 +56,7 @@ beforeEach(() => {
   localStorage.setItem("mc_therapistId", "test-owner");
   vi.spyOn(window, "alert").mockImplementation(() => {});
   vi.spyOn(window, "confirm").mockReturnValue(true);
-  idbGet.mockResolvedValue([alpha, beta]);
+  idbGet.mockImplementation(async key => key === "patients_v1" ? [alpha, beta] : null);
   loadPatientsFromSupabase.mockResolvedValue([alpha, beta]);
   medplum.getAccessToken.mockReturnValue("synthetic-token-for-test");
   ensureMedplumPatient.mockImplementation(async p => "remote-" + p.idNumber);
@@ -280,5 +280,60 @@ describe("detail component mutation contracts", () => {
     expect(withBoth.carePlanDraft).toMatchObject({
       id: "draft", goals: [{ id: "new-goal" }], exercises: [{ id: "new-exercise" }],
     });
+  });
+});
+
+describe("durable offline patient edits (synthetic IndexedDB and cloud)", () => {
+  it("retains a locally saved edit across offline restart, then replays it against the unchanged cloud record", async () => {
+    const records = new Map([["patients_v1", [alpha, beta]]]);
+    idbGet.mockImplementation(async key => records.get(key) ?? null);
+    idbSet.mockImplementation(async (key, value, additional = []) => {
+      records.set(key, structuredClone(value));
+      for (const [k, v] of additional) records.set(k, structuredClone(v));
+      return true;
+    });
+    const connectivity = vi.spyOn(navigator, "onLine", "get").mockReturnValue(true);
+    let hook = await renderReadyPatients();
+    connectivity.mockReturnValue(false);
+    act(() => window.dispatchEvent(new Event("offline")));
+    await act(async () => {
+      await hook.result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0101" });
+    });
+    await waitFor(() => {
+      expect(records.get("patients_v1").find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0101");
+      expect(records.get("patients_pending_v1:test-owner:therapist").entries).toHaveLength(1);
+    });
+    hook.unmount();
+
+    hook = renderHook(usePatients);
+    await waitFor(() => {
+      expect(hook.result.current.patients.find(p => p.idNumber === alpha.idNumber)?.phone).toBe("555-0101");
+    });
+    hook.unmount();
+
+    connectivity.mockReturnValue(true);
+    hook = renderHook(usePatients);
+    await waitFor(() => expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(2));
+    await waitFor(() => {
+      expect(hook.result.current.patients.find(p => p.idNumber === alpha.idNumber)?.phone).toBe("555-0101");
+    });
+    await waitFor(() => {
+      expect(records.get("patients_pending_v1:test-owner:therapist").entries).toHaveLength(0);
+    }, { timeout: 2500 });
+    expect(records.get("patients_v1").find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0101");
+  });
+
+  it("keeps a recovered pending edit when the cloud has a different version instead of overwriting it", async () => {
+    const localEdit = { ...alpha, phone: "555-0101" };
+    const entries = [{ revision: "test-revision", base: alpha, patient: localEdit }];
+    idbGet.mockImplementation(async key => key === "patients_v1" ? [localEdit, beta] : { version: 1, entries });
+    loadPatientsFromSupabase.mockResolvedValue([ { ...alpha, phone: "555-0199" }, beta ]);
+    const { result } = await renderReadyPatients();
+    await waitFor(() => expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error"));
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0101");
+    expect(idbSet).toHaveBeenLastCalledWith(
+      "patients_v1", expect.any(Array),
+      [["patients_pending_v1:test-owner:therapist", { version: 1, entries }]],
+    );
   });
 });

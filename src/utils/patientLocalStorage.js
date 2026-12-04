@@ -101,26 +101,24 @@ function idbGet(key) {
   );
 }
 
-function idbSet(key, value) {
+function idbSet(key, value, additionalEntries = []) {
   return openDb().then(
     (db) =>
       new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_KV, "readwrite");
         const store = tx.objectStore(STORE_KV);
-        const req = store.put(value, key);
-
-        req.onsuccess = () => resolve(true);
-        req.onerror = () => reject(req.error || new Error("IndexedDB set failed"));
-
+        // The cache and its pending-change journal must commit together.
+        store.put(value, key);
+        for (const [entryKey, entryValue] of additionalEntries) {
+          store.put(entryValue, entryKey);
+        }
         tx.oncomplete = () => {
-          try {
-            db.close();
-          } catch { /* Optional operation failed; retain existing fallback. */ }
+          db.close();
+          resolve(true);
         };
-        tx.onerror = () => {
-          try {
-            db.close();
-          } catch { /* Optional operation failed; retain existing fallback. */ }
+        tx.onabort = tx.onerror = () => {
+          db.close();
+          reject(tx.error || new Error("IndexedDB transaction failed"));
         };
       })
   );

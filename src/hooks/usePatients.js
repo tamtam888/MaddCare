@@ -20,6 +20,22 @@ import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/pa
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { usePatientState } from "./usePatientState.js";
 
+// Compare JSON-shaped snapshots conservatively. A different server snapshot
+// is a conflict, not permission to overwrite a more recent clinical record.
+function sameSnapshot(a, b) {
+  if (!a || !b) return a === b;
+  const stable = value => JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]]))
+      : v
+  );
+  return stable(normalizePatientPreserve(a)) === stable(normalizePatientPreserve(b));
+}
+
+function pendingStorageKey(identity) {
+  return "patients_pending_v1:" + encodeURIComponent(identity.therapistId || "local") + ":" + (identity.isAdmin ? "admin" : "therapist");
+}
+
 export function usePatients() {
   const {
     patients,
@@ -35,135 +51,216 @@ export function usePatients() {
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
 
   const persistChainRef = useRef(Promise.resolve());
-
-  const { cloudQueueRef, onlineRef, enqueueCloudUpsert } = usePatientCloudSync(setCloudSyncStatus);
+  const pendingRef = useRef(new Map());
+  const journalReady = useRef(false);
+  const activeRef = useRef(false);
+  const [identity] = useState(getCurrentIdentity);
+  const journalKey = pendingStorageKey(identity);
 
   const persistPatients = useCallback((nextPatients) => {
     const safe = Array.isArray(nextPatients) ? nextPatients.map(normalizePatientPreserve) : [];
+    const journal = journalReady.current
+      ? { version: 1, entries: Array.from(pendingRef.current.values()) }
+      : null;
 
-    persistChainRef.current = persistChainRef.current
-      .then(async () => {
-        try {
-          await idbSet(KV_PATIENTS, safe);
-        } catch (error) {
-          console.error("[patients] local persistence failed", error);
-        } finally {
-          safeWriteLocalBackup(safe);
+    const saved = persistChainRef.current.then(async () => {
+      try {
+        await idbSet(KV_PATIENTS, safe, journal ? [[journalKey, journal]] : []);
+        return Boolean(journal);
+      } catch (error) {
+        console.error("[patients] local persistence failed", error);
+        return false;
+      } finally {
+        safeWriteLocalBackup(safe);
+      }
+    });
+    persistChainRef.current = saved.catch(() => false);
+    return persistChainRef.current;
+  }, [journalKey]);
+
+  const acknowledge = useCallback(async (sent) => {
+    if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+    let changed = false;
+    for (const { patient, revision } of sent) {
+      const id = trimId(patient.idNumber);
+      const entry = pendingRef.current.get(id);
+      if (!entry || !revision) continue;
+      if (entry.revision === revision) {
+        pendingRef.current.delete(id);
+      } else {
+        // An older request completed while a newer edit was waiting.
+        pendingRef.current.set(id, { ...entry, base: patient });
+      }
+      changed = true;
+    }
+    if (changed) await persistPatients(getPatients());
+  }, [getPatients, journalKey, persistPatients]);
+
+  const { cloudQueueRef, onlineRef, enqueueCloudUpsert } = usePatientCloudSync(setCloudSyncStatus, acknowledge);
+
+  const sendAfterSave = useCallback((entries, saved) => {
+    saved.then(success => {
+      if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+      for (const entry of entries) {
+        const id = trimId(entry.patient.idNumber);
+        if (pendingRef.current.get(id)?.revision !== entry.revision) continue;
+        if (!success) {
+          setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
+        } else if (isSupabaseConfigured && onlineRef.current && identity.therapistId && identity.therapistId !== "local-therapist") {
+          enqueueCloudUpsert(entry.patient, entry.revision);
         }
-      })
-      .catch(() => {});
-  }, []);
+      }
+    });
+  }, [enqueueCloudUpsert, identity.therapistId, journalKey, onlineRef]);
 
   useEffect(() => {
     let cancelled = false;
+    let loaded = false;
+    let loadingCloud = false;
+    activeRef.current = true;
 
-    async function loadFromIdbOrMigrate() {
-      // Determine identity once — used to filter cached data from previous sessions.
-      const { therapistId: tid, isAdmin: adm } = getCurrentIdentity();
+    function overlayPending(records) {
+      const byId = new Map(records.map(p => [trimId(p.idNumber), p]));
+      for (const entry of pendingRef.current.values()) {
+        const patient = entry.patient;
+        if (filterPatientsByIdentity([patient], identity.therapistId, identity.isAdmin).length) {
+          byId.set(trimId(patient.idNumber), patient);
+        }
+      }
+      return Array.from(byId.values());
+    }
 
+    async function loadLocal() {
+      try {
+        const journal = await idbGet(journalKey);
+        if (cancelled) return;
+        if (journal !== null && journal !== undefined) {
+          if (journal.version !== 1 || !Array.isArray(journal.entries)) throw new Error("Invalid patient sync journal");
+          for (const entry of journal.entries) {
+            const id = trimId(entry?.patient?.idNumber);
+            if (!id || typeof entry.revision !== "string") throw new Error("Invalid pending patient entry");
+            if (!pendingRef.current.has(id)) pendingRef.current.set(id, entry);
+          }
+        }
+        journalReady.current = true;
+      } catch (error) {
+        console.error("[patients] pending changes could not be loaded; cloud merge blocked", error);
+      }
+      let local;
       try {
         const fromIdb = await idbGet(KV_PATIENTS);
-        const arr = Array.isArray(fromIdb) ? fromIdb : null;
-
-        if (arr && arr.length > 0) {
-          const filtered = filterPatientsByIdentity(arr.map(normalizePatientPreserve), tid, adm);
-          console.log(`[patients] IDB: ${arr.length} total → ${filtered.length} visible for therapist "${tid}"`);
-          if (!cancelled) setPatients(filtered);
+        if (Array.isArray(fromIdb) && fromIdb.length > 0) {
+          local = fromIdb;
         } else {
-          const fromLocal = loadPatientsFromLocalStorage();
-          if (fromLocal.length > 0) {
-            const filtered = filterPatientsByIdentity(fromLocal.map(normalizePatientPreserve), tid, adm);
-            console.log(`[patients] localStorage: ${fromLocal.length} total → ${filtered.length} visible (migrating to IDB)`);
-            await idbSet(KV_PATIENTS, fromLocal.map(normalizePatientPreserve));
-            safeWriteLocalBackup(fromLocal);
-            if (!cancelled) setPatients(filtered);
-          } else {
-            console.log("[patients] no local data found — starting empty");
-            if (!cancelled) setPatients([]);
+          local = loadPatientsFromLocalStorage();
+          if (local.length > 0) {
+            await idbSet(KV_PATIENTS, local.map(normalizePatientPreserve));
+            safeWriteLocalBackup(local);
           }
         }
       } catch {
-        const fromLocal = loadPatientsFromLocalStorage();
-        const filtered = filterPatientsByIdentity(fromLocal.map(normalizePatientPreserve), tid, adm);
-        console.log(`[patients] IDB error — localStorage fallback: ${filtered.length} visible for therapist "${tid}"`);
-        if (!cancelled) setPatients(filtered);
+        local = loadPatientsFromLocalStorage();
       }
+      if (cancelled) return;
+      const visible = filterPatientsByIdentity(local.map(normalizePatientPreserve), identity.therapistId, identity.isAdmin);
+      setPatients(overlayPending(visible));
+      if (pendingRef.current.size) {
+        setCloudSyncStatus(prev => ({
+          ...prev,
+          ...Object.fromEntries(Array.from(pendingRef.current.keys(), id => [id, "pending"])),
+        }));
+      }
+      loaded = true;
     }
 
     async function loadFromCloudAndMerge() {
-      if (!isSupabaseConfigured) {
-        console.warn("[patients] Supabase not configured — running in local-only mode");
-        return;
-      }
-
-      // Read identity from localStorage — same source as useAuthContext.
-      const currentTherapistId = (localStorage.getItem("mc_therapistId") || "").trim();
-      const currentRole        = (localStorage.getItem("mc_role") || "therapist").trim();
-      const currentIsAdmin     = currentRole === "admin";
-
-      console.log(`[patients] cloud load — therapistId: "${currentTherapistId}", isAdmin: ${currentIsAdmin}`);
-
+      if (cancelled || !loaded || loadingCloud || !journalReady.current || !isSupabaseConfigured || !onlineRef.current) return;
+      if (!identity.therapistId || identity.therapistId === "local-therapist" || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+      loadingCloud = true;
+      const pendingAtRequest = new Set(pendingRef.current.keys());
       try {
-        const cloudPatients = await loadPatientsFromSupabase(currentTherapistId, currentIsAdmin);
-        if (cancelled) return;
-
-        console.log(`[patients] cloud returned ${cloudPatients.length} patient(s)`);
-        if (import.meta.env.DEV) {
-          console.log("[patients] cloud therapist_ids:", cloudPatients.map((p) => p?.therapistId || "(none)"));
+        const cloudPatients = await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin);
+        if (cancelled || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+        const cloudById = new Map(cloudPatients.map(p => [trimId(p.idNumber), p]));
+        const retry = [];
+        const conflicts = [];
+        for (const entry of pendingRef.current.values()) {
+          const id = trimId(entry.patient.idNumber);
+          if (!filterPatientsByIdentity([entry.patient], identity.therapistId, identity.isAdmin).length) continue;
+          const remote = cloudById.get(id) || null;
+          if (sameSnapshot(remote, entry.patient)) {
+            pendingRef.current.delete(id);
+            setCloudSyncStatus(prev => ({ ...prev, [id]: "ok" }));
+          } else if (sameSnapshot(remote, entry.base)) {
+            retry.push(entry);
+          } else {
+            // Keep the edit durable, but do not overwrite a different cloud version.
+            conflicts.push(id);
+            cloudQueueRef.current.delete(id);
+          }
         }
 
-        // Build a fast-lookup set of IDs already in cloud.
-        const cloudIdSet = new Set(cloudPatients.map((p) => trimId(p.idNumber)).filter(Boolean));
-
-        setPatients((prev) => {
-          // Filter the cached local set to the current therapist before merging.
-          // This prevents IDB data from previous sessions bleeding into the merge.
-          const filteredPrev = filterPatientsByIdentity(prev, currentTherapistId, currentIsAdmin);
-          const merged = mergePatients(filteredPrev, cloudPatients);
-          console.log(`[patients] merged (filtered local: ${filteredPrev.length}) + cloud → ${merged.length} visible`);
-          persistPatients(merged);
-
-          // Startup sync — push IDB-only patients to cloud so admin and other
-          // devices can see them.  Catches patients created offline or when a
-          // previous cloud upsert failed silently (e.g. RLS was blocking).
-          // Only pushes the current user's visible (filtered) patients that are
-          // absent from the cloud result, so therapist isolation is preserved.
-          if (onlineRef.current) {
-            const unsynced = filteredPrev.filter((p) => {
-              const id = trimId(p.idNumber);
-              return id && !cloudIdSet.has(id);
-            });
-            if (unsynced.length > 0) {
-              console.log(`[patients] startup sync: ${unsynced.length} IDB-only patient(s) → cloud`);
-              unsynced.forEach((p) => enqueueCloudUpsert(p));
-            }
+        const protectedIds = new Set([...pendingAtRequest, ...pendingRef.current.keys()]);
+        setPatients(prev => {
+          const visible = filterPatientsByIdentity(prev, identity.therapistId, identity.isAdmin);
+          const merged = mergePatients(visible, cloudPatients);
+          const byId = new Map(merged.map(p => [trimId(p.idNumber), p]));
+          const current = new Map(visible.map(p => [trimId(p.idNumber), p]));
+          for (const id of protectedIds) {
+            if (current.has(id)) byId.set(id, current.get(id));
+            else byId.delete(id);
           }
-
-          return merged;
+          const safe = overlayPending(Array.from(byId.values()));
+          const saved = persistPatients(safe);
+          sendAfterSave(retry, saved);
+          return safe;
         });
-      } catch (e) {
-        console.error("[patients] cloud load failed:", e);
+
+        if (conflicts.length) {
+          setCloudSyncStatus(prev => ({ ...prev, ...Object.fromEntries(conflicts.map(id => [id, "error"])) }));
+        }
+      } catch (error) {
+        console.error("[patients] cloud load failed:", error);
+      } finally {
+        loadingCloud = false;
       }
     }
 
-    loadFromIdbOrMigrate().then(() => {
-      if (!cancelled) loadFromCloudAndMerge();
-    });
-
+    loadLocal().then(() => { if (!cancelled) loadFromCloudAndMerge(); });
+    const onOnline = () => { loadFromCloudAndMerge(); };
+    window.addEventListener("online", onOnline);
     return () => {
       cancelled = true;
+      activeRef.current = false;
+      window.removeEventListener("online", onOnline);
     };
-  }, [enqueueCloudUpsert, onlineRef, persistPatients, setPatients]);
+  }, [cloudQueueRef, identity, journalKey, onlineRef, persistPatients, sendAfterSave, setPatients]);
 
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
     : "";
 
-  const updatePatientsWithSave = (updater) => {
+  const updatePatientsWithSave = (updater, syncIds = []) => {
     setPatients((prev) => {
       const updated = typeof updater === "function" ? updater(prev) : updater;
       const safe = Array.isArray(updated) ? updated.map(normalizePatientPreserve) : [];
-      persistPatients(safe);
+      const entries = [];
+      for (const id of new Set(syncIds.map(trimId).filter(Boolean))) {
+        const patient = safe.find(p => trimId(p.idNumber) === id);
+        if (!patient) continue;
+        const existing = pendingRef.current.get(id);
+        const base = existing ? existing.base : prev.find(p => trimId(p.idNumber) === id) || null;
+        const entry = { revision: safeUuid(), base, patient };
+        pendingRef.current.set(id, entry);
+        entries.push(entry);
+      }
+      if (entries.length) {
+        setCloudSyncStatus(status => ({
+          ...status, ...Object.fromEntries(entries.map(e => [trimId(e.patient.idNumber), "pending"])),
+        }));
+      }
+      const saved = persistPatients(safe);
+      sendAfterSave(entries, saved);
       return safe;
     });
   };
@@ -286,8 +383,7 @@ export function usePatients() {
       medplumSyncStatus: "local",
     });
 
-    updatePatientsWithSave((prev) => [...prev, newPatient]);
-    enqueueCloudUpsert(newPatient);
+    updatePatientsWithSave((prev) => [...prev, newPatient], [idNumber]);
 
     setSelectedPatientIdNumber(idNumber);
     setEditingPatient(null);
@@ -344,6 +440,11 @@ export function usePatients() {
       return;
     }
 
+    if (oldIdNumber !== finalIdNumber) {
+      // The replacement record carries the local edits; do not replay the old ID.
+      pendingRef.current.delete(oldIdNumber);
+      cloudQueueRef.current.delete(oldIdNumber);
+    }
     const cleanedUpdate = cleanUpdate(updatedPatient);
 
     let updatedPatientRef = null;
@@ -368,10 +469,9 @@ export function usePatients() {
         }
 
         return updatedPatientRef;
-      })
+      }),
+      [finalIdNumber]
     );
-
-    if (updatedPatientRef) enqueueCloudUpsert(updatedPatientRef);
 
     if (finalIdNumber) setSelectedPatientIdNumber(finalIdNumber);
     setEditingPatient(null);
@@ -413,13 +513,10 @@ export function usePatients() {
       .map(key => [key, patch[key]]));
     if (Object.keys(changes).length === 0) return;
 
-    let updated = null;
     updatePatientsWithSave(prev => prev.map(p => {
       if (trimId(p.idNumber) !== idNumber) return p;
-      updated = normalizePatientPreserve({ ...p, ...changes });
-      return updated;
-    }));
-    if (updated) enqueueCloudUpsert(updated);
+      return normalizePatientPreserve({ ...p, ...changes });
+    }), [idNumber]);
   };
 
   const handleCancelEdit = () => setEditingPatient(null);
@@ -471,6 +568,7 @@ export function usePatients() {
       return;
     }
 
+    pendingRef.current.delete(id);
     updatePatientsWithSave((prev) => prev.filter((p) => trimId(p.idNumber) !== id));
     setCloudSyncStatus((prev) => {
       const next = { ...prev };
@@ -535,10 +633,8 @@ export function usePatients() {
           );
 
           updatePatientsWithSave((prev) => {
-            const merged = mergePatients(prev, prepared);
-            for (const p of ensureArray(prepared)) enqueueCloudUpsert(p);
-            return merged;
-          });
+            return mergePatients(prev, prepared);
+          }, prepared.map(p => p.idNumber));
 
           alert("Patients imported successfully!");
           return;
@@ -617,10 +713,8 @@ export function usePatients() {
         });
 
         updatePatientsWithSave((prev) => {
-          const merged = mergePatients(prev, importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
-          for (const p of ensureArray(importedPatients)) enqueueCloudUpsert(p);
-          return merged;
-        });
+          return mergePatients(prev, importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
+        }, importedPatients.map(p => p.idNumber));
 
         alert("Patients imported successfully!");
       } catch (error) {
@@ -665,10 +759,9 @@ export function usePatients() {
         });
 
         return updatedPatientRef;
-      })
+      }),
+      [trimmedId]
     );
-
-    if (updatedPatientRef) enqueueCloudUpsert(updatedPatientRef);
 
     if (!hasMedplumSession() || !updatedPatientRef || !newHistoryItemRef) return;
 
@@ -747,10 +840,9 @@ export function usePatients() {
         });
 
         return updatedPatientRef;
-      })
+      }),
+      [trimmedId]
     );
-
-    if (updatedPatientRef) enqueueCloudUpsert(updatedPatientRef);
 
     if (!hasMedplumSession() || !updatedPatientRef) return;
 
@@ -798,10 +890,9 @@ export function usePatients() {
         });
 
         return updatedPatientRef;
-      })
+      }),
+      [trimmedId]
     );
-
-    if (updatedPatientRef) enqueueCloudUpsert(updatedPatientRef);
   };
 
   const handleSaveCarePlanEntry = async (idNumber, carePlanEntry) => {
@@ -844,10 +935,9 @@ export function usePatients() {
         });
 
         return updatedPatientRef;
-      })
+      }),
+      [trimmedId]
     );
-
-    if (updatedPatientRef) enqueueCloudUpsert(updatedPatientRef);
 
     if (!hasMedplumSession() || !updatedPatientRef) return;
 
