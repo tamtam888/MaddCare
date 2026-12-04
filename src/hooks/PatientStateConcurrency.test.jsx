@@ -437,3 +437,33 @@ describe("daily local recovery checkpoint", () => {
     expect(records.get("patients_v1")).toHaveLength(2);
   });
 });
+
+describe("local-only recovery integration", () => {
+  it("previews without writing, preserves existing records and durably adds missing records offline", async () => {
+    localStorage.setItem("mc_logged_in", "1");
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const records = new Map([["patients_v1", [alpha, beta]]]);
+    idbGet.mockImplementation(async key => records.get(key) ?? null);
+    idbSet.mockImplementation(async (key, value, additional = []) => {
+      records.set(key, structuredClone(value));
+      for (const [k, v] of additional) records.set(k, structuredClone(v));
+      return true;
+    });
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.dailyBackupStatus).toBe("ready"));
+    const missing = { id: "recovered", idNumber: "synthetic-recovered", therapistId: "test-owner", phone: "555-0108" };
+    const archive = {
+      version: 1, scope: "patients_pending_v1:test-owner:therapist",
+      current: { patients: [{ ...alpha, firstName: "Stale" }, missing], pending: { version: 1, entries: [] } },
+    };
+    expect(await result.current.restoreDailyBackup(archive, true)).toEqual({ added: 1, skipped: 1 });
+    expect(result.current.patients).toHaveLength(2);
+    await act(async () => { expect(await result.current.restoreDailyBackup(archive, false)).toEqual({ added: 1, skipped: 1 }); });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).firstName).toBe("Alpha");
+    expect(records.get("patients_v1")).toEqual(expect.arrayContaining([expect.objectContaining(missing)]));
+    expect(records.get("patients_pending_v1:test-owner:therapist").entries).toEqual([
+      expect.objectContaining({ recoveryOnly: true, patient: expect.objectContaining(missing) }),
+    ]);
+    expect(loadPatientsFromSupabase).not.toHaveBeenCalled();
+  });
+});

@@ -20,6 +20,7 @@ import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/pa
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { usePatientState } from "./usePatientState.js";
 import { localBackupDay, saveDailyCheckpoint } from "../utils/patientDailyBackup.js";
+import { planPatientBackupRecovery } from "../utils/patientBackupRecovery.js";
 
 // Compare JSON-shaped snapshots conservatively. A different server snapshot
 // is a conflict, not permission to overwrite a more recent clinical record.
@@ -173,7 +174,7 @@ export function usePatients() {
         if (pendingRef.current.get(id)?.revision !== entry.revision) continue;
         if (!success) {
           setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
-        } else if (conflictedIds.current.has(id)) {
+        } else if (entry.recoveryOnly || conflictedIds.current.has(id)) {
           // A further local edit must not bypass a known conflict.
           setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
         } else if (isSupabaseConfigured && onlineRef.current && identity.therapistId && identity.therapistId !== "local-therapist") {
@@ -275,7 +276,13 @@ export function usePatients() {
           const id = trimId(entry.patient.idNumber);
           if (!filterPatientsByIdentity([entry.patient], identity.therapistId, identity.isAdmin).length) continue;
           const remote = cloudById.get(id) || null;
-          if (sameSnapshot(remote, entry.patient)) {
+          if (entry.recoveryOnly) {
+            // A recovery archive may contain a record deleted on another device.
+            // Never replay a restored copy without a separate review.
+            conflicts.push(id);
+            conflictedIds.current.add(id);
+            cloudQueueRef.current.delete(id);
+          } else if (sameSnapshot(remote, entry.patient)) {
             pendingRef.current.delete(id);
             conflictedIds.current.delete(id);
             cloudQueueRef.current.delete(id);
@@ -341,7 +348,7 @@ export function usePatients() {
         if (!patient) continue;
         const existing = pendingRef.current.get(id);
         const base = existing ? existing.base : prev.find(p => trimId(p.idNumber) === id) || null;
-        const entry = { revision: safeUuid(), base, patient };
+        const entry = { ...existing, revision: safeUuid(), base, patient };
         pendingRef.current.set(id, entry);
         entries.push(entry);
       }
@@ -1165,7 +1172,39 @@ export function usePatients() {
     if (pendingStorageKey(getCurrentIdentity()) !== journalKey ||
         localStorage.getItem("mc_logged_in") !== "1") throw new Error("Backup session changed");
     if (!backup?.current) throw new Error("No completed recovery checkpoint");
-    return backup;
+    return { ...backup, scope: journalKey };
+  };
+
+  const restoreDailyBackup = async (backup, previewOnly = true) => {
+    if (!activeRef.current || !localCacheReady.current || !journalReady.current ||
+        pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        localStorage.getItem("mc_logged_in") !== "1") throw new Error("Recovery session unavailable");
+
+    // Calculate the plan from the latest complete cache, not from UI props.
+    const occupiedIds = new Set([
+      ...cachedPatientsRef.current.map(p => trimId(p.idNumber)),
+      ...getPatients().map(p => trimId(p.idNumber)),
+      ...pendingRef.current.keys(),
+    ]);
+    const plan = planPatientBackupRecovery(backup, journalKey, identity, occupiedIds);
+    const result = { added: plan.entries.length, skipped: plan.skipped };
+    if (previewOnly || !plan.entries.length) return result;
+
+    for (const entry of plan.entries) {
+      const id = trimId(entry.patient.idNumber);
+      pendingRef.current.set(id, entry);
+      conflictedIds.current.add(id);
+      cloudQueueRef.current.delete(id);
+    }
+    const next = setPatients(prev => [...prev, ...plan.entries.map(e => e.patient)]);
+    setCloudSyncStatus(prev => ({
+      ...prev,
+      ...Object.fromEntries(plan.entries.map(e => [trimId(e.patient.idNumber), "error"])),
+    }));
+    if (!await persistPatients(next)) {
+      throw new Error("Restored records are in memory but local storage was not confirmed");
+    }
+    return result;
   };
 
   const cloudSyncStatusFor = (idNumber) =>
@@ -1179,6 +1218,7 @@ export function usePatients() {
     localStorageStatus,
     dailyBackupStatus,
     readDailyBackup,
+    restoreDailyBackup,
 
     handleCreatePatient,
     handleAddPatient: handleCreatePatient,

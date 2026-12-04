@@ -3,7 +3,7 @@ import { useLanguage } from "../i18n/LanguageContext";
 import PatientBackupPanel from "../components/PatientBackupPanel";
 import "./SettingsPage.css";
 
-export default function SettingsPage({ readDailyBackup, dailyBackupStatus }) {
+export default function SettingsPage({ readDailyBackup, restoreDailyBackup, dailyBackupStatus }) {
   const { t } = useLanguage();
 
   return (
@@ -36,7 +36,7 @@ export default function SettingsPage({ readDailyBackup, dailyBackupStatus }) {
           </div>
         </div>
 
-        <PatientBackupPanel readDailyBackup={readDailyBackup} status={dailyBackupStatus} />
+        <PatientBackupPanel readDailyBackup={readDailyBackup} restoreDailyBackup={restoreDailyBackup} status={dailyBackupStatus} />
 
         {/* Calendar settings */}
         <div className="settings-card">

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { encryptPatientBackup, decryptPatientBackup, downloadEncryptedPatientBackup } from "../utils/encryptedPatientBackup.js";
 
-export default function PatientBackupPanel({ readDailyBackup, status }) {
+export default function PatientBackupPanel({ readDailyBackup, restoreDailyBackup, status }) {
   const { lang } = useLanguage();
   const he = lang === "he";
   const [passphrase, setPassphrase] = useState("");
@@ -27,6 +27,18 @@ export default function PatientBackupPanel({ readDailyBackup, status }) {
       } else {
         const envelope = JSON.parse(await file.text());
         const backup = await decryptPatientBackup(envelope, passphrase);
+        if (operation === "restore") {
+          const preview = await restoreDailyBackup(backup, true);
+          const prompt = he
+            ? `יוספו ${preview.added} רשומות חסרות. ${preview.skipped} רשומות קיימות לא ישתנו. השחזור מקומי בלבד ודורש בדיקה לפני סנכרון. להמשיך?`
+            : `Add ${preview.added} missing records? ${preview.skipped} existing records will stay unchanged. Recovery is local only and requires review before synchronization.`;
+          if (!window.confirm(prompt)) return;
+          const result = await restoreDailyBackup(backup, false);
+          setMessage(he
+            ? `שחזור מקומי הושלם: ${result.added} נוספו, ${result.skipped} נשארו ללא שינוי. לא נשלח מידע לענן.`
+            : `Local recovery complete: ${result.added} added, ${result.skipped} unchanged. No data sent to the cloud.`);
+          return;
+        }
         setMessage(he
           ? `הקובץ תקין: ${backup.current.day}, ${backup.current.patients.length} רשומות. לא שונו נתונים במערכת.`
           : `Archive verified: ${backup.current.day}, ${backup.current.patients.length} records. No system data was changed.`);
@@ -68,6 +80,9 @@ export default function PatientBackupPanel({ readDailyBackup, status }) {
         </label>
         <button type="button" className="primary-button" disabled={busy || !file || passphrase.length < 16}
           onClick={() => run("verify")}>{he ? "בדיקת קובץ ללא שינוי נתונים" : "Verify archive without changing data"}</button>
+        <button type="button" className="primary-button" disabled={busy || !file || !restoreDailyBackup || passphrase.length < 16}
+          onClick={() => run("restore")}>{he ? "שחזור רשומות חסרות בלבד" : "Recover missing records only"}</button>
+        <p>{he ? "שחזור אינו מחליף רשומות קיימות. קבצים ישנים ללא זיהוי חשבון ניתנים לבדיקה בלבד." : "Recovery never replaces existing records. Older archives without an account scope can only be verified."}</p>
         {message && <p role={failed ? "alert" : "status"}>{message}</p>}
       </div>
     </div>

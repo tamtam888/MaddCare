@@ -415,6 +415,7 @@ function App() {
               path="/settings"
               element={<RequireAuth element={<SettingsPage
                 readDailyBackup={patientsState.readDailyBackup}
+                restoreDailyBackup={patientsState.restoreDailyBackup}
                 dailyBackupStatus={patientsState.dailyBackupStatus}
               />} />}
             />
