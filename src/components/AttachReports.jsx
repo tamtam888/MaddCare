@@ -7,9 +7,6 @@ import "./AttachReports.css";
 function AttachReports({
   patient,
   patientId,
-  existingReports,
-  onAddReport,
-  onDeleteReport,
   selectedEntries,
   onClearSelected,
   onSaveReportEntry,

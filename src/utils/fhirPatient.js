@@ -186,7 +186,7 @@ export function fromFhirPatient(fhir) {
  * history item shape in your app:
  * { id, type, title, date, summary, audioData }
  */
-export function historyItemToObservation(patient, historyItem, index = 0) {
+export function historyItemToObservation(patient, historyItem) {
   const p = normalizePatient(patient);
   const it = historyItem && typeof historyItem === "object" ? historyItem : {};
 
@@ -240,7 +240,7 @@ export function historyItemToObservation(patient, historyItem, index = 0) {
  * report shape in your app:
  * { id, name, type, date, uploadedAt, description }
  */
-export function reportToDiagnosticReport(patient, report, index = 0) {
+export function reportToDiagnosticReport(patient, report) {
   const p = normalizePatient(patient);
   const r = report && typeof report === "object" ? report : {};
 

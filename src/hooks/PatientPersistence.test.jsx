@@ -1,0 +1,168 @@
+// @vitest-environment jsdom
+import { useState } from "react";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { usePatientCloudSync } from "./usePatientCloudSync.js";
+import { loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
+import { supabase } from "../lib/supabase";
+
+vi.mock("../medplumClient", () => ({ medplum: {} }));
+vi.mock("../lib/supabase", () => ({ supabase: { from: vi.fn() } }));
+
+const syntheticPatient = {
+  idNumber: "synthetic-001",
+  firstName: "Synthetic",
+  therapistId: "test-owner",
+  allowedTherapists: ["test-shared"],
+  history: [{ id: "test-history" }],
+  reports: [{ id: "test-report" }],
+  carePlans: [{ id: "test-plan" }],
+};
+
+beforeEach(() => {
+  localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  localStorage.clear();
+});
+
+describe("local patient storage regression", () => {
+  it("returns an empty list when no saved data exists", () => {
+    expect(loadPatientsFromLocalStorage()).toEqual([]);
+  });
+
+  it("loads the existing primary storage key without dropping clinical collections", () => {
+    localStorage.setItem("patients", JSON.stringify([syntheticPatient]));
+    expect(loadPatientsFromLocalStorage()[0]).toMatchObject(syntheticPatient);
+  });
+
+  it("prefers the last successful backup to the older legacy primary", () => {
+    localStorage.setItem("patients", JSON.stringify([{ ...syntheticPatient, firstName: "Old" }]));
+    safeWriteLocalBackup([{ ...syntheticPatient, firstName: "Latest" }]);
+    expect(loadPatientsFromLocalStorage()[0].firstName).toBe("Latest");
+  });
+
+  it("respects an intentionally empty backup rather than reviving legacy records", () => {
+    localStorage.setItem("patients", JSON.stringify([syntheticPatient]));
+    safeWriteLocalBackup([]);
+    expect(loadPatientsFromLocalStorage()).toEqual([]);
+  });
+
+  it("uses the original primary if the backup is malformed", () => {
+    localStorage.setItem("patients", JSON.stringify([syntheticPatient]));
+    localStorage.setItem("patients_backup", "{invalid json");
+    expect(loadPatientsFromLocalStorage()[0]).toMatchObject(syntheticPatient);
+  });
+
+  it("restores a valid backup when primary JSON is malformed", () => {
+    localStorage.setItem("patients", "{invalid json");
+    safeWriteLocalBackup([syntheticPatient]);
+    expect(loadPatientsFromLocalStorage()[0]).toMatchObject(syntheticPatient);
+  });
+
+  it("does not overwrite the legacy primary key when saving the backup", () => {
+    const primary = JSON.stringify([{ idNumber: "existing-test" }]);
+    localStorage.setItem("patients", primary);
+    safeWriteLocalBackup([syntheticPatient]);
+    expect(localStorage.getItem("patients")).toBe(primary);
+    expect(JSON.parse(localStorage.getItem("patients_backup"))[0]).toMatchObject(syntheticPatient);
+  });
+});
+
+function useSyncHarness() {
+  const [status, setStatus] = useState({});
+  const sync = usePatientCloudSync(setStatus);
+  return { ...sync, status };
+}
+
+describe("cloud queue and service integration (mocked transport)", () => {
+  let upsert;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    upsert = vi.fn().mockResolvedValue({ error: null });
+    supabase.from.mockReset().mockReturnValue({ upsert });
+  });
+
+  async function flush() {
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+  }
+
+  it("deduplicates queued changes and sends the latest complete record", async () => {
+    const { result } = renderHook(useSyncHarness);
+    act(() => {
+      result.current.enqueueCloudUpsert(syntheticPatient);
+      result.current.enqueueCloudUpsert({ ...syntheticPatient, firstName: "Edited" });
+    });
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("pending");
+    await flush();
+    expect(supabase.from).toHaveBeenCalledWith("mc_patients");
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(upsert).toHaveBeenCalledWith([
+      expect.objectContaining({
+        id_number: syntheticPatient.idNumber,
+        therapist_id: "test-owner",
+        allowed_therapists: ["test-shared"],
+        data: expect.objectContaining({ ...syntheticPatient, firstName: "Edited" }),
+        updated_at: expect.any(String),
+      }),
+    ], { onConflict: "id_number" });
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+    expect(result.current.cloudQueueRef.current.size).toBe(0);
+  });
+
+  it("retains unsent changes offline and flushes them after reconnection", async () => {
+    const { result } = renderHook(useSyncHarness);
+    act(() => {
+      window.dispatchEvent(new Event("offline"));
+      result.current.enqueueCloudUpsert(syntheticPatient);
+    });
+    await flush();
+    expect(upsert).not.toHaveBeenCalled();
+    expect(result.current.cloudQueueRef.current.size).toBe(1);
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await flush();
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+  });
+
+  it("retains a failed batch and retries it on reconnection", async () => {
+    const expectedError = new Error("Synthetic network failure");
+    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    upsert.mockResolvedValueOnce({ error: expectedError });
+    const { result } = renderHook(useSyncHarness);
+    act(() => { result.current.enqueueCloudUpsert(syntheticPatient); });
+    await flush();
+    expect(errorLog).toHaveBeenCalledWith("[patients] cloud sync failed", expectedError);
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("error");
+    expect(result.current.cloudQueueRef.current.size).toBe(1);
+    act(() => { window.dispatchEvent(new Event("online")); });
+    await flush();
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+    expect(result.current.cloudQueueRef.current.size).toBe(0);
+  });
+
+  it("does not send another batch while a previous request is in flight", async () => {
+    let resolveFirst;
+    upsert.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+    const { result } = renderHook(useSyncHarness);
+    act(() => { result.current.enqueueCloudUpsert(syntheticPatient); });
+    await flush();
+    act(() => {
+      result.current.enqueueCloudUpsert({ ...syntheticPatient, firstName: "Newer" });
+    });
+    await flush();
+    expect(upsert).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveFirst({ error: null }); });
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("pending");
+    await flush();
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(upsert.mock.calls[1][0][0].data.firstName).toBe("Newer");
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+  });
+});

@@ -409,7 +409,6 @@ export const translations = {
     notConnectedMedplum: 'Not connected to Medplum. Please connect first.',
     syncSuccess: 'Successfully synced {{count}} appointments!',
     syncPartial: 'Synced {{success}} appointments. {{failed}} failed.',
-    syncFailed: 'Sync failed: {{error}}',
     noPatientId: 'No patient ID found for this appointment.',
 
     // Notifications
@@ -625,12 +624,9 @@ export const translations = {
     labelPassword: 'סיסמה',
     labelPasswordEdit: 'סיסמה (השאר ריק לשמירה)',
     labelIdNumber: 'מספר ת.ז.',
-    labelPhone: 'טלפון',
-    labelEmail: 'אימייל',
     labelAddress: 'כתובת',
     labelWorkDays: 'ימי עבודה',
     labelStatus: 'סטטוס',
-    labelGender: 'מגדר',
     genderNotSpecified: 'לא צוין',
     genderMale: 'זכר',
     genderFemale: 'נקבה',
@@ -901,7 +897,6 @@ export const translations = {
     notConnectedMedplum: 'לא מחובר ל-Medplum. יש להתחבר תחילה.',
     syncSuccess: 'סונכרנו בהצלחה {{count}} פגישות!',
     syncPartial: 'סונכרנו {{success}} פגישות. {{failed}} נכשלו.',
-    syncFailed: 'הסנכרון נכשל: {{error}}',
     noPatientId: 'לא נמצא מזהה מטופל לפגישה זו.',
 
     // Notifications

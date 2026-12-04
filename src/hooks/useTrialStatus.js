@@ -36,17 +36,13 @@ const IDLE = { isExpired: false, daysLeft: null, isLoading: false };
 const LOADING = { isExpired: false, daysLeft: null, isLoading: true };
 
 export function useTrialStatus() {
-  const [status, setStatus] = useState(LOADING);
+  const [therapistId] = useState(() =>
+    isSupabaseConfigured && !isDemoMode() && !isAdmin() ? getTherapistId() : ""
+  );
+  const [status, setStatus] = useState(() => therapistId ? LOADING : IDLE);
 
   useEffect(() => {
-    // ── Gate: pilot env only ──────────────────────────────────────────────────
-    if (!isSupabaseConfigured) { setStatus(IDLE); return; }
-
-    // ── Gate: demo mode and admin are never gated by trial ───────────────────
-    if (isDemoMode() || isAdmin()) { setStatus(IDLE); return; }
-
-    const therapistId = getTherapistId();
-    if (!therapistId) { setStatus(IDLE); return; }
+    if (!therapistId) return;
 
     let cancelled = false;
 
@@ -117,7 +113,7 @@ export function useTrialStatus() {
 
     fetchAndSeedTrial();
     return () => { cancelled = true; };
-  }, []);
+  }, [therapistId]);
 
   return status;
 }

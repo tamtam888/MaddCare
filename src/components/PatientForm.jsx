@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import "./PatientForm.css";
 import { formatDateDMY } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -39,7 +39,7 @@ function parseDMYToISODateOnly(dmy) {
   const s = String(dmy || "").trim();
   if (!s) return "";
 
-  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})$/);
   if (!m) return "";
 
   const dd = Number(m[1]);
@@ -127,22 +127,17 @@ function normalizeInitialValues(initialValues) {
 }
 
 function PatientForm({ isOpen, onClose, onSubmit, initialValues }) {
+  if (!isOpen) return null;
+  return <PatientFormContent key={initialValues?.idNumber ?? initialValues?.id ?? 'new'} onClose={onClose} onSubmit={onSubmit} initialValues={initialValues} />;
+}
+
+function PatientFormContent({ onClose, onSubmit, initialValues }) {
   const { t } = useLanguage();
-  const [values, setValues] = useState(defaultValues);
+  const [values, setValues] = useState(() => normalizeInitialValues(initialValues));
   const [errors, setErrors] = useState({});
 
   const todayISO = useMemo(() => toISODateOnly(new Date()), []);
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    if (initialValues) {
-      setValues(normalizeInitialValues(initialValues));
-    } else {
-      setValues(defaultValues);
-    }
-    setErrors({});
-  }, [initialValues, isOpen]);
 
   function handleChange(e) {
     const { name, value } = e.target;
@@ -251,7 +246,7 @@ function PatientForm({ isOpen, onClose, onSubmit, initialValues }) {
     onSubmit?.(prepared);
   }
 
-  if (!isOpen) return null;
+
 
   const dobPreview = values.dob ? formatDateDMY(values.dob) : (values.dobText ? formatDateDMY(values.dobText) : "");
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export default function InlineEditable({
   value,
@@ -10,10 +10,6 @@ export default function InlineEditable({
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? "");
 
-  useEffect(() => {
-    if (!editing) setDraft(value ?? "");
-  }, [value, editing]);
-
   const commit = () => {
     setEditing(false);
     const next = draft ?? "";
@@ -24,7 +20,7 @@ export default function InlineEditable({
     return (
       <span
         className={`editable-field ${className}`}
-        onClick={() => setEditing(true)}
+        onClick={() => { setDraft(value ?? ""); setEditing(true); }}
       >
         {String(value ?? "").trim().length ? value : placeholder}
       </span>

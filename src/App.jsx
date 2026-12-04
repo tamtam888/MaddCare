@@ -1,24 +1,28 @@
-import { useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { get, set } from "idb-keyval";
 import { usePatients } from "./hooks/usePatients";
-import { LanguageProvider } from "./i18n/LanguageContext";
-import DashboardPage from "./pages/DashboardPage";
-import PatientsPage from "./pages/PatientsPage";
-import PatientDetailsPage from "./pages/PatientDetailsPage";
-import CarePlansPage from "./pages/CarePlansPage";
-import CalendarTreatmentsPage from "./pages/CalendarTreatmentsPage";
-import LoginPage from "./pages/LoginPage";
+import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
+
 import PrivacyGate from "./components/PrivacyGate";
-import UsersPage from "./pages/UsersPage";
-import TreatmentPage from "./pages/TreatmentPage";
-import MediaPage from "./pages/MediaPage";
-import SettingsPage from "./pages/SettingsPage";
+
 import { medplum } from "./medplumClient";
 import Sidebar from "./components/Sidebar";
 import { useTrialStatus } from "./hooks/useTrialStatus";
 import TrialExpired from "./components/TrialExpired";
 import "./App.css";
+
+// Load route modules only when needed, retaining all existing routes and props.
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const PatientsPage = lazy(() => import("./pages/PatientsPage"));
+const PatientDetailsPage = lazy(() => import("./pages/PatientDetailsPage"));
+const CarePlansPage = lazy(() => import("./pages/CarePlansPage"));
+const CalendarTreatmentsPage = lazy(() => import("./pages/CalendarTreatmentsPage"));
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const UsersPage = lazy(() => import("./pages/UsersPage"));
+const TreatmentPage = lazy(() => import("./pages/TreatmentPage"));
+const MediaPage = lazy(() => import("./pages/MediaPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const LOGGED_IN_KEY = "mc_logged_in";
 const THERAPISTS_KEY = "mc_therapists_v1";
@@ -101,6 +105,22 @@ function SimplePage({ title, text }) {
     <div className="page-placeholder">
       <h1 className="page-placeholder-title">{title}</h1>
       <p className="page-placeholder-text">{text}</p>
+    </div>
+  );
+}
+
+function PatientStorageNotice({ status, backupStatus }) {
+  const { lang } = useLanguage();
+  if (status !== "error" && backupStatus !== "error") return null;
+  return (
+    <div role="alert" className="trial-warning-banner">
+      {status === "error"
+        ? (lang === "he"
+          ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
+          : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving.")
+        : (lang === "he"
+          ? "הגיבוי היומי לא הושלם. אין להסתמך עליו עד שהשמירה תאומת."
+          : "Daily backup did not complete. Do not rely on it until saving is verified.")}
     </div>
   );
 }
@@ -224,6 +244,9 @@ function App() {
 
   const RequireAuth = ({ element }) => {
     if (!isLoggedIn()) return <Navigate to="/login" replace />;
+    if (patientsState.localStorageStatus === "loading") {
+      return <div className="app-loading" role="status">Loading saved patients...</div>;
+    }
     return element;
   };
 
@@ -238,6 +261,7 @@ function App() {
       {loggedIn && !isLoginRoute ? <Sidebar /> : null}
 
       <div className="app-main-area">
+        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} />}
         {loggedIn && !isLoginRoute && trialDaysLeft !== null && trialDaysLeft <= 7 && !trialExpired ? (
           <div className="trial-warning-banner">
             ⏳ Trial: {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left — contact us to continue your subscription.
@@ -261,6 +285,7 @@ function App() {
         ) : null}
 
         <main className="app-main">
+          <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
           <Routes>
             <Route path="/" element={<RedirectRoot />} />
 
@@ -388,11 +413,16 @@ function App() {
 
             <Route
               path="/settings"
-              element={<RequireAuth element={<SettingsPage />} />}
+              element={<RequireAuth element={<SettingsPage
+                readDailyBackup={patientsState.readDailyBackup}
+                restoreDailyBackup={patientsState.restoreDailyBackup}
+                dailyBackupStatus={patientsState.dailyBackupStatus}
+              />} />}
             />
 
             <Route path="*" element={<Navigate to={loggedIn ? "/patients" : "/login"} replace />} />
           </Routes>
+          </Suspense>
         </main>
 
         {loggedIn && !isLoginRoute ? (

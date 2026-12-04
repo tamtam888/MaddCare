@@ -65,7 +65,7 @@ function getProfileRef(medplum) {
   try {
     const p = typeof medplum?.getProfile === "function" ? medplum.getProfile() : null;
     if (p?.resourceType && p?.id) return `${p.resourceType}/${p.id}`;
-  } catch {}
+  } catch { /* Optional operation failed; retain existing fallback. */ }
   return null;
 }
 
@@ -376,7 +376,7 @@ export async function listExercises(medplum, { wantSync = false, includeArchived
   if (wantSync) {
     try {
       await syncExercises(medplum);
-    } catch {}
+    } catch { /* Optional operation failed; retain existing fallback. */ }
   }
   return listLocalExercises({ includeArchived });
 }
