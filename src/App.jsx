@@ -109,14 +109,18 @@ function SimplePage({ title, text }) {
   );
 }
 
-function PatientStorageNotice({ status }) {
+function PatientStorageNotice({ status, backupStatus }) {
   const { lang } = useLanguage();
-  if (status !== "error") return null;
+  if (status !== "error" && backupStatus !== "error") return null;
   return (
     <div role="alert" className="trial-warning-banner">
-      {lang === "he"
-        ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
-        : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving."}
+      {status === "error"
+        ? (lang === "he"
+          ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
+          : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving.")
+        : (lang === "he"
+          ? "הגיבוי היומי לא הושלם. אין להסתמך עליו עד שהשמירה תאומת."
+          : "Daily backup did not complete. Do not rely on it until saving is verified.")}
     </div>
   );
 }
@@ -257,7 +261,7 @@ function App() {
       {loggedIn && !isLoginRoute ? <Sidebar /> : null}
 
       <div className="app-main-area">
-        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} />}
+        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} />}
         {loggedIn && !isLoginRoute && trialDaysLeft !== null && trialDaysLeft <= 7 && !trialExpired ? (
           <div className="trial-warning-banner">
             ⏳ Trial: {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left — contact us to continue your subscription.

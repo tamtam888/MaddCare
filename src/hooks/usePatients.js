@@ -19,6 +19,7 @@ import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/pa
 
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { usePatientState } from "./usePatientState.js";
+import { localBackupDay, saveDailyCheckpoint } from "../utils/patientDailyBackup.js";
 
 // Compare JSON-shaped snapshots conservatively. A different server snapshot
 // is a conflict, not permission to overwrite a more recent clinical record.
@@ -50,6 +51,7 @@ export function usePatients() {
   } = usePatientState();
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
   const [localStorageStatus, setLocalStorageStatus] = useState("loading");
+  const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
 
   const cachedPatientsRef = useRef([]);
   const localCacheReady = useRef(false);
@@ -60,6 +62,45 @@ export function usePatients() {
   const activeRef = useRef(false);
   const [identity] = useState(getCurrentIdentity);
   const journalKey = pendingStorageKey(identity);
+  const committedBackupRef = useRef(null);
+  const backupDayRef = useRef(null);
+  const backupChainRef = useRef(Promise.resolve());
+
+  const refreshDailyBackup = useCallback((snapshot) => {
+    if (!activeRef.current || !identity.therapistId || identity.therapistId === "local-therapist") return;
+    if (pendingStorageKey(getCurrentIdentity()) !== journalKey || localStorage.getItem("mc_logged_in") !== "1") return;
+    if (snapshot) committedBackupRef.current = snapshot;
+    const committed = committedBackupRef.current;
+    if (!committed || (!snapshot && backupDayRef.current === localBackupDay())) return;
+
+    // Backup failures are reported independently of the primary committed save.
+    backupChainRef.current = backupChainRef.current.then(async () => {
+      if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+          localStorage.getItem("mc_logged_in") !== "1") return;
+      try {
+        const day = await saveDailyCheckpoint(journalKey, committed);
+        backupDayRef.current = day;
+        if (activeRef.current) setDailyBackupStatus("ready");
+      } catch (error) {
+        backupDayRef.current = null;
+        console.error("[patients] daily backup failed", error);
+        if (activeRef.current) setDailyBackupStatus("error");
+      }
+    }).catch(() => {
+      backupDayRef.current = null;
+      if (activeRef.current) setDailyBackupStatus("error");
+    });
+  }, [identity.therapistId, journalKey]);
+
+  useEffect(() => {
+    const refresh = () => refreshDailyBackup();
+    const timer = setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [refreshDailyBackup]);
 
   const persistPatients = useCallback((nextPatients) => {
     // Never replace the cache if the original cache or journal failed to load.
@@ -86,6 +127,12 @@ export function usePatients() {
         await idbSet(KV_PATIENTS, safe, [[journalKey, journal]]);
         // Do not replace the last successful backup with an uncommitted edit.
         safeWriteLocalBackup(safe);
+        const backupPatients = filterPatientsByIdentity(safe, identity.therapistId, identity.isAdmin);
+        const backupIds = new Set(backupPatients.map(p => trimId(p.idNumber)));
+        refreshDailyBackup({
+          patients: backupPatients,
+          pending: { version: 1, entries: journal.entries.filter(e => backupIds.has(trimId(e.patient.idNumber))) },
+        });
         if (activeRef.current) setLocalStorageStatus("ready");
         return true;
       } catch (error) {
@@ -96,7 +143,7 @@ export function usePatients() {
     });
     persistChainRef.current = saved.catch(() => false);
     return persistChainRef.current;
-  }, [identity, journalKey]);
+  }, [identity, journalKey, refreshDailyBackup]);
 
   const acknowledge = useCallback(async (sent) => {
     if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
@@ -202,6 +249,14 @@ export function usePatients() {
         }));
       }
       loaded = true;
+      if (localCacheReady.current && journalReady.current) {
+        const backupPatients = overlayPending(visible);
+        const backupIds = new Set(backupPatients.map(p => trimId(p.idNumber)));
+        refreshDailyBackup({
+          patients: backupPatients,
+          pending: { version: 1, entries: Array.from(pendingRef.current.values()).filter(e => backupIds.has(trimId(e.patient.idNumber))) },
+        });
+      }
       setLocalStorageStatus(localCacheReady.current && journalReady.current ? "ready" : "error");
     }
 
@@ -270,7 +325,7 @@ export function usePatients() {
       activeRef.current = false;
       window.removeEventListener("online", onOnline);
     };
-  }, [cloudQueueRef, identity, journalKey, onlineRef, persistPatients, sendAfterSave, setPatients]);
+  }, [cloudQueueRef, identity, journalKey, onlineRef, persistPatients, refreshDailyBackup, sendAfterSave, setPatients]);
 
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
@@ -1107,6 +1162,7 @@ export function usePatients() {
     selectedPatientFullName,
     editingPatient,
     localStorageStatus,
+    dailyBackupStatus,
 
     handleCreatePatient,
     handleAddPatient: handleCreatePatient,

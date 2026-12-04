@@ -409,3 +409,31 @@ describe("local recovery safeguards", () => {
     expect(idbSet.mock.lastCall[2][0][1].entries[0].patient.email).toBe("synthetic@example.invalid");
   });
 });
+
+describe("daily local recovery checkpoint", () => {
+  it("saves a signed-in therapist's committed offline edit and pending journal without other therapists' records", async () => {
+    localStorage.setItem("mc_logged_in", "1");
+    const hidden = { ...beta, id: "hidden", idNumber: "hidden", therapistId: "other-owner" };
+    const records = new Map([["patients_v1", [alpha, hidden]]]);
+    idbGet.mockImplementation(async key => records.get(key) ?? null);
+    idbSet.mockImplementation(async (key, value, additional = []) => {
+      records.set(key, structuredClone(value));
+      for (const [k, v] of additional) records.set(k, structuredClone(v));
+      return true;
+    });
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    const { result } = renderHook(usePatients);
+    const key = "patients_daily_backup_v1:patients_pending_v1:test-owner:therapist";
+    await waitFor(() => expect(result.current.dailyBackupStatus).toBe("ready"));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0111" });
+    });
+    await waitFor(() => {
+      const snapshot = records.get(key)?.current;
+      expect(snapshot?.patients).toEqual([expect.objectContaining({ idNumber: alpha.idNumber, phone: "555-0111" })]);
+      expect(snapshot?.pending.entries).toEqual([expect.objectContaining({ patient: expect.objectContaining({ phone: "555-0111" }) })]);
+    });
+    expect(loadPatientsFromSupabase).not.toHaveBeenCalled();
+    expect(records.get("patients_v1")).toHaveLength(2);
+  });
+});
