@@ -1153,6 +1153,21 @@ export function usePatients() {
     alert(`Full sync finished. Success: ${successCount}.${skippedSummary}`);
   };
 
+  const readDailyBackup = async () => {
+    if (!identity.therapistId || identity.therapistId === "local-therapist" ||
+        pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        localStorage.getItem("mc_logged_in") !== "1") {
+      throw new Error("Backup session is unavailable");
+    }
+    await persistChainRef.current;
+    await backupChainRef.current;
+    const backup = await idbGet(`patients_daily_backup_v1:${journalKey}`);
+    if (pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        localStorage.getItem("mc_logged_in") !== "1") throw new Error("Backup session changed");
+    if (!backup?.current) throw new Error("No completed recovery checkpoint");
+    return backup;
+  };
+
   const cloudSyncStatusFor = (idNumber) =>
     cloudSyncStatus[String(idNumber || "").trim()] ?? 'idle';
 
@@ -1163,6 +1178,7 @@ export function usePatients() {
     editingPatient,
     localStorageStatus,
     dailyBackupStatus,
+    readDailyBackup,
 
     handleCreatePatient,
     handleAddPatient: handleCreatePatient,

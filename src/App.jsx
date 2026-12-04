@@ -413,7 +413,10 @@ function App() {
 
             <Route
               path="/settings"
-              element={<RequireAuth element={<SettingsPage />} />}
+              element={<RequireAuth element={<SettingsPage
+                readDailyBackup={patientsState.readDailyBackup}
+                dailyBackupStatus={patientsState.dailyBackupStatus}
+              />} />}
             />
 
             <Route path="*" element={<Navigate to={loggedIn ? "/patients" : "/login"} replace />} />
