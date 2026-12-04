@@ -385,8 +385,41 @@ export function usePatients() {
     }
   };
 
-  const handleUpdatePatientInline = async (updatedPatient) => {
-    await handleUpdatePatient(updatedPatient);
+  // Explicit inline patches update the latest record, not a copied form snapshot.
+  // Keep the existing object-based form API for its other callers.
+  const handleUpdatePatientInline = async (patientOrId, patchOrUpdater) => {
+    if (patchOrUpdater === undefined) {
+      await handleUpdatePatient(patientOrId);
+      return;
+    }
+
+    const idNumber = trimId(patientOrId);
+    const current = findPatientById(idNumber);
+    if (!current) return;
+
+    const patch = typeof patchOrUpdater === "function"
+      ? patchOrUpdater(current)
+      : patchOrUpdater;
+    if (!patch || typeof patch !== "object" || Array.isArray(patch)) return;
+
+    // Only explicitly supported detail fields may be changed by this API.
+    const allowedFields = [
+      "phone", "email", "address", "clinicalStatus", "primaryCareDiscipline",
+      "history", "carePlanDraft", "videoConsentGiven", "videoConsentDate",
+      "allowedTherapists",
+    ];
+    const changes = Object.fromEntries(allowedFields
+      .filter(key => Object.hasOwn(patch, key) && patch[key] !== undefined)
+      .map(key => [key, patch[key]]));
+    if (Object.keys(changes).length === 0) return;
+
+    let updated = null;
+    updatePatientsWithSave(prev => prev.map(p => {
+      if (trimId(p.idNumber) !== idNumber) return p;
+      updated = normalizePatientPreserve({ ...p, ...changes });
+      return updated;
+    }));
+    if (updated) enqueueCloudUpsert(updated);
   };
 
   const handleCancelEdit = () => setEditingPatient(null);
