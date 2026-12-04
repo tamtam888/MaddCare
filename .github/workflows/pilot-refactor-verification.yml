@@ -6,20 +6,35 @@ on:
     branches: [pilot-therapists-v1]
 permissions:
   contents: read
+concurrency:
+  group: pilot-verification-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
 jobs:
   verify:
+    # The dedicated branch already has a push run for the identical source commit.
+    # Keep PR checks for other branches.
+    if: github.event_name != 'pull_request' || github.head_ref != 'fix/pilot-data-persistence-20261203' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: npm
       - run: npm ci
-      - run: npm run lint
+      - name: ESLint (zero warnings)
+        run: npm run lint -- --max-warnings 0
         if: ${{ !cancelled() }}
       - run: npm run test:run
         if: ${{ !cancelled() }}
       - run: npm run build
+        if: ${{ !cancelled() }}
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+        if: ${{ !cancelled() }}
+      - name: Audit all dependencies
+        run: npm audit
         if: ${{ !cancelled() }}
