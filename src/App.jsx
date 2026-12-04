@@ -1,24 +1,28 @@
-import { useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { get, set } from "idb-keyval";
 import { usePatients } from "./hooks/usePatients";
 import { LanguageProvider } from "./i18n/LanguageContext";
-import DashboardPage from "./pages/DashboardPage";
-import PatientsPage from "./pages/PatientsPage";
-import PatientDetailsPage from "./pages/PatientDetailsPage";
-import CarePlansPage from "./pages/CarePlansPage";
-import CalendarTreatmentsPage from "./pages/CalendarTreatmentsPage";
-import LoginPage from "./pages/LoginPage";
+
 import PrivacyGate from "./components/PrivacyGate";
-import UsersPage from "./pages/UsersPage";
-import TreatmentPage from "./pages/TreatmentPage";
-import MediaPage from "./pages/MediaPage";
-import SettingsPage from "./pages/SettingsPage";
+
 import { medplum } from "./medplumClient";
 import Sidebar from "./components/Sidebar";
 import { useTrialStatus } from "./hooks/useTrialStatus";
 import TrialExpired from "./components/TrialExpired";
 import "./App.css";
+
+// Load route modules only when needed, retaining all existing routes and props.
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const PatientsPage = lazy(() => import("./pages/PatientsPage"));
+const PatientDetailsPage = lazy(() => import("./pages/PatientDetailsPage"));
+const CarePlansPage = lazy(() => import("./pages/CarePlansPage"));
+const CalendarTreatmentsPage = lazy(() => import("./pages/CalendarTreatmentsPage"));
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const UsersPage = lazy(() => import("./pages/UsersPage"));
+const TreatmentPage = lazy(() => import("./pages/TreatmentPage"));
+const MediaPage = lazy(() => import("./pages/MediaPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
 const LOGGED_IN_KEY = "mc_logged_in";
 const THERAPISTS_KEY = "mc_therapists_v1";
@@ -261,6 +265,7 @@ function App() {
         ) : null}
 
         <main className="app-main">
+          <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
           <Routes>
             <Route path="/" element={<RedirectRoot />} />
 
@@ -393,6 +398,7 @@ function App() {
 
             <Route path="*" element={<Navigate to={loggedIn ? "/patients" : "/login"} replace />} />
           </Routes>
+          </Suspense>
         </main>
 
         {loggedIn && !isLoginRoute ? (
