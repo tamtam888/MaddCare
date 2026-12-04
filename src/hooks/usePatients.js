@@ -18,21 +18,20 @@ import { getCurrentIdentity, filterPatientsByIdentity } from "../utils/patientId
 import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
 
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
+import { usePatientState } from "./usePatientState.js";
 
 export function usePatients() {
-  const [patients, setPatientsState] = useState([]);
-  const patientsRef = useRef([]);
-
-  // Resolve updates once, outside React's replayable state updater.
-  // The ref holds the latest snapshot even before React renders again.
-  const setPatients = useCallback((updater) => {
-    const next = typeof updater === "function" ? updater(patientsRef.current) : updater;
-    patientsRef.current = next;
-    setPatientsState(next);
-    return next;
-  }, []);
-  const [editingPatient, setEditingPatient] = useState(null);
-  const [selectedPatientIdNumber, setSelectedPatientIdNumber] = useState(null);
+  const {
+    patients,
+    setPatients,
+    getPatients,
+    findPatientById,
+    selectedPatient,
+    setSelectedPatientIdNumber,
+    handleSelectPatient,
+    editingPatient,
+    setEditingPatient,
+  } = usePatientState();
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
 
   const persistChainRef = useRef(Promise.resolve());
@@ -156,10 +155,6 @@ export function usePatients() {
     };
   }, [enqueueCloudUpsert, onlineRef, persistPatients, setPatients]);
 
-  const findPatientById = (idNumber) =>
-    patientsRef.current.find((p) => trimId(p.idNumber) === trimId(idNumber)) || null;
-
-  const selectedPatient = patients.find((p) => trimId(p.idNumber) === trimId(selectedPatientIdNumber)) || null;
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
     : "";
@@ -173,7 +168,7 @@ export function usePatients() {
     });
   };
 
-  const patientIdExists = (idNumber) => patientsRef.current.some((p) => trimId(p.idNumber) === trimId(idNumber));
+  const patientIdExists = (idNumber) => getPatients().some((p) => trimId(p.idNumber) === trimId(idNumber));
 
   async function syncOnePatientToMedplum(patient) {
     if (!hasMedplumSession()) throw new Error("No Medplum session");
@@ -340,7 +335,7 @@ export function usePatients() {
       newIdNumber &&
       oldIdNumber &&
       newIdNumber !== oldIdNumber &&
-      patients.some((p) => {
+      getPatients().some((p) => {
         const pid = trimId(p.idNumber);
         return pid === newIdNumber && pid !== oldIdNumber;
       })
@@ -413,7 +408,7 @@ export function usePatients() {
 
     // Non-admin: block deletion of patients owned by a different therapist.
     if (!isAdmin) {
-      const target = patients.find((p) => trimId(p.idNumber) === id);
+      const target = findPatientById(id);
       if (target) {
         const owner = (target?.therapistId || "").trim();
         if (owner && owner !== therapistId) {
@@ -450,12 +445,9 @@ export function usePatients() {
       return next;
     });
 
-    if (trimId(selectedPatientIdNumber) === id) setSelectedPatientIdNumber(null);
-    if (editingPatient && trimId(editingPatient.idNumber) === id) setEditingPatient(null);
-  };
-
-  const handleSelectPatient = (idNumber) => {
-    setSelectedPatientIdNumber(idNumber);
+    // Preserve any selection or editing session started while deletion was pending.
+    setSelectedPatientIdNumber((current) => trimId(current) === id ? null : current);
+    setEditingPatient((current) => current && trimId(current.idNumber) === id ? null : current);
   };
 
   const handleExportPatients = () => {
