@@ -24,10 +24,6 @@ jobs:
         with:
           node-version: '22'
           cache: npm
-      - name: Generate compatible dependency repair candidate
-        run: |
-          npm audit fix --package-lock-only --ignore-scripts
-          node -e 'const fs=require("fs"); const p=JSON.parse(fs.readFileSync("package-lock.json","utf8")); console.log("LOCKFILE_BEGIN"); for (const line of JSON.stringify(p,null,2).split("\n")) console.log("LOCKLINE:"+line); console.log("LOCKFILE_END");'
       - run: npm ci
       - name: ESLint (zero warnings)
         run: npm run lint -- --max-warnings 0
