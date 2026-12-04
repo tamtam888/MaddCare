@@ -126,11 +126,10 @@ function PatientDetailsSession({
 
   const clearSelectedHistory = () => setSelectedHistoryIds(new Set());
 
-  const selectedHistoryEntries = useMemo(() => {
-    const all = Array.isArray(currentPatient?.history) ? currentPatient.history : [];
-    if (!selectedHistoryIds.size) return [];
-    return all.filter((e) => selectedHistoryIds.has(String(e?.id || "")));
-  }, [currentPatient?.history, selectedHistoryIds]);
+  const historyEntries = Array.isArray(currentPatient?.history) ? currentPatient.history : [];
+  const selectedHistoryEntries = selectedHistoryIds.size
+    ? historyEntries.filter(e => selectedHistoryIds.has(String(e?.id || "")))
+    : [];
 
   const patchPatient = (patchOrUpdater) => {
     const id = currentPatient?.idNumber;
@@ -227,10 +226,7 @@ function PatientDetailsSession({
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
-  const patientFullName = useMemo(
-    () => buildFullName(currentPatient) || "",
-    [currentPatient]
-  );
+  const patientFullName = buildFullName(currentPatient) || "";
 
   const openVideoWorkflow = useCallback(
     (mode) => {
