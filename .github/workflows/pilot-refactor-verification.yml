@@ -14,7 +14,8 @@ jobs:
     # The dedicated branch already has a push run for the identical source commit.
     # Keep PR checks for other branches.
     if: github.event_name != 'pull_request' || github.head_ref != 'fix/pilot-data-persistence-20261203' || github.event.pull_request.head.repo.full_name != github.repository
-    runs-on: ubuntu-latest
+    # Pin a runner supported by the locked Playwright version.
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
