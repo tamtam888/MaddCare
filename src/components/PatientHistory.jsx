@@ -86,12 +86,15 @@ function dedupeHistory(entries) {
     if (!e) continue;
 
     const id = String(e.id || "");
-    if (id && seenById.has(id)) continue;
-    if (id) seenById.add(id);
-
-    const sig = entrySignature(e);
-    if (seenBySig.has(sig)) continue;
-    seenBySig.add(sig);
+    if (id) {
+      // Different valid IDs can represent separate visits with identical text.
+      if (seenById.has(id)) continue;
+      seenById.add(id);
+    } else {
+      const sig = entrySignature(e);
+      if (seenBySig.has(sig)) continue;
+      seenBySig.add(sig);
+    }
 
     result.push(e);
   }
@@ -182,6 +185,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
   const [searchText, setSearchText] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [originalDraft, setOriginalDraft] = useState(null);
   const { t } = useLanguage();
 
   const allEntries = useMemo(() => {
@@ -193,6 +197,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
   if (editingId && draft && !allEntries.some((entry) => entry?.id === editingId)) {
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   }
 
   const filteredEntries = useMemo(() => {
@@ -218,7 +223,8 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
     if (typeof onMutateHistory === "function") {
       onMutateHistory(mutate);
     } else if (typeof onChangeHistory === "function") {
-      onChangeHistory(dedupeHistory(mutate(allEntries)));
+      // The sorted/deduplicated display must never replace raw stored history.
+      onChangeHistory(mutate(normalizeEntries(history ?? patient?.history)));
     }
   };
 
@@ -226,7 +232,9 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
     const entry = createEntry();
     emitChange(current => [entry, ...current]);
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
   const handleDelete = (id) => {
@@ -234,35 +242,43 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
     if (editingId === id) {
       setEditingId(null);
       setDraft(null);
+      setOriginalDraft(null);
     }
   };
 
   const handleEdit = (entry) => {
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
   const handleCancelEdit = () => {
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleSaveEdit = () => {
-    if (!draft || !editingId) return;
+    if (!draft || !editingId || !originalDraft) return;
 
-    const updatedEntry = {
-      ...draft,
-      type: normalizeType(draft.type),
-      date: fromISODateInput(draft.dateInput),
-      title: capitalizeSentences(draft.title || ""),
-      summary: capitalizeSentences(draft.summary || ""),
-    };
-    delete updatedEntry.dateInput;
-
-    emitChange(current => current.map(e => e?.id === editingId ? { ...e, ...updatedEntry } : e));
+    // Apply only fields actually edited. Keep a newer audio attachment,
+    // original timestamp and other clinical metadata on the latest entry.
+    const patch = {};
+    for (const field of ["type", "dateInput", "title", "summary", "audioUrl", "audioId"]) {
+      if (draft[field] === originalDraft[field]) continue;
+      if (field === "dateInput") patch.date = fromISODateInput(draft.dateInput);
+      else if (field === "type") patch.type = normalizeType(draft.type);
+      else if (field === "title" || field === "summary") patch[field] = capitalizeSentences(draft[field] || "");
+      else patch[field] = draft[field] || "";
+    }
+    if (Object.keys(patch).length) {
+      emitChange(current => current.map(e => e?.id === editingId ? { ...e, ...patch } : e));
+    }
 
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleDraftChange = (key, value) => {

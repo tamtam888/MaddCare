@@ -563,3 +563,52 @@ describe("clinical entry identity and shared sync guard", () => {
     expect(replacement.medplumSyncStatus).toBe("local");
   });
 });
+
+describe("history edit isolation and stale care plan imports", () => {
+  it("merges only the edited history field with newer fields on the same entry", () => {
+    const entry = { id: "note-1", type: "note", date: "2026-12-01T12:34:56Z", title: "Original", summary: "Original text" };
+    let current = [entry];
+    const mutate = vi.fn(fn => { current = fn(current); });
+    const { rerender } = render(<PatientHistory history={current} onMutateHistory={mutate} />);
+    fireEvent.click(screen.getByRole("button", { name: "editEntry" }));
+    fireEvent.change(screen.getByPlaceholderText("Title"), { target: { value: "Updated title" } });
+    current = [{ ...entry, summary: "Newer clinical text", extraMetadata: "new" }];
+    rerender(<PatientHistory history={current} onMutateHistory={mutate} />);
+    fireEvent.click(screen.getByRole("button", { name: "save" }));
+    expect(current).toEqual([{ ...entry, title: "Updated title", summary: "Newer clinical text", extraMetadata: "new" }]);
+  });
+
+  it("shows separate visits even when their text and timestamp are identical", () => {
+    const entry = { id: "note-a", type: "note", date: "2026-12-01T12:00:00Z", title: "Same note", summary: "Same text" };
+    render(<PatientHistory history={[entry, { ...entry, id: "note-b" }]} />);
+    expect(screen.getAllByText("Same note")).toHaveLength(2);
+  });
+
+  it("preserves a newer draft if reading an import file finishes after an edit", async () => {
+    const original = { id: "draft-1", title: "Original plan", goals: [], exercises: [] };
+    let current = { ...alpha, carePlanDraft: original };
+    const patch = vi.fn(fn => { current = { ...current, ...fn(current) }; });
+    const { container, rerender } = render(<CarePlanSection patient={current} onPatchPatient={patch} />);
+    const reading = deferred();
+    const file = new File(["{}"], "plan.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: () => reading.promise });
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+    current = { ...current, carePlanDraft: { ...original, goals: [{ id: "new-goal" }] } };
+    rerender(<CarePlanSection patient={current} onPatchPatient={patch} />);
+    await act(async () => { reading.resolve(JSON.stringify({ id: "imported", title: "Imported plan", goals: [], exercises: [] })); });
+    expect(current.carePlanDraft).toEqual({ ...original, goals: [{ id: "new-goal" }] });
+    expect(window.alert).toHaveBeenCalledWith(expect.stringContaining("changed during import"));
+  });
+
+  it("ignores a care plan file read after the editor was unmounted", async () => {
+    const patch = vi.fn();
+    const { container, unmount } = render(<CarePlanSection patient={alpha} onPatchPatient={patch} />);
+    const reading = deferred();
+    const file = new File(["{}"], "plan.json", { type: "application/json" });
+    Object.defineProperty(file, "text", { value: () => reading.promise });
+    fireEvent.change(container.querySelector('input[type="file"]'), { target: { files: [file] } });
+    unmount();
+    await act(async () => { reading.resolve(JSON.stringify({ id: "imported" })); });
+    expect(patch).not.toHaveBeenCalled();
+  });
+});
