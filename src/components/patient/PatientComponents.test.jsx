@@ -28,6 +28,16 @@ describe("InlineEditable regression", () => {
     expect(onChange).toHaveBeenCalledWith("Edited");
   });
 
+  it("does not overwrite a newer prop when an untouched editor loses focus", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<InlineEditable value="Original" onChange={onChange} />);
+    fireEvent.click(screen.getByText("Original"));
+    rerender(<InlineEditable value="Newer" onChange={onChange} />);
+    fireEvent.blur(screen.getByRole("textbox"));
+    expect(onChange).not.toHaveBeenCalled();
+    expect(screen.getByText("Newer")).toBeTruthy();
+  });
+
   it("renders and edits an empty value", () => {
     render(<InlineEditable value="" placeholder="Empty field" />);
     fireEvent.click(screen.getByText("Empty field"));
