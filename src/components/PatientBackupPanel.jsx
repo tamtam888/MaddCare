@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { encryptPatientBackup, decryptPatientBackup, downloadEncryptedPatientBackup } from "../utils/encryptedPatientBackup.js";
 
-export default function PatientBackupPanel({ readDailyBackup, restoreDailyBackup, status }) {
+export default function PatientBackupPanel({ readDailyBackup, restoreDailyBackup, status, folderBackup }) {
   const { lang } = useLanguage();
   const he = lang === "he";
   const [passphrase, setPassphrase] = useState("");
@@ -17,6 +17,10 @@ export default function PatientBackupPanel({ readDailyBackup, restoreDailyBackup
     setMessage("");
     setFailed(false);
     try {
+      if (operation === "folder") {
+        await folderBackup.configure(passphrase);
+        return;
+      }
       if (operation === "export") {
         const backup = await readDailyBackup();
         const encrypted = await encryptPatientBackup(backup, passphrase);
@@ -74,6 +78,27 @@ export default function PatientBackupPanel({ readDailyBackup, restoreDailyBackup
         <p>{he ? "אין אפשרות לשחזר סיסמת גיבוי שאבדה. יש לשמור אותה בנפרד מהקובץ." : "A lost backup passphrase cannot be recovered. Store it separately from the file."}</p>
         <button type="button" className="primary-button" disabled={busy || status !== "ready" || !readDailyBackup || passphrase.length < 16 || passphrase !== confirmPhrase}
           onClick={() => run("export")}>{he ? "הפקת קובץ גיבוי מוצפן" : "Create encrypted backup file"}</button>
+        {folderBackup && (
+          <div className="settings-note-row">
+            <h3>{he ? "גיבוי אוטומטי לתיקייה" : "Automatic folder backup"}</h3>
+            <p>{he ? "בחרי תיקייה מקומית או תיקיית רשת נגישה. הגיבוי מתעדכן בזמן העבודה בלבד. לאחר פתיחה מחדש יש לבחור תיקייה ולהזין סיסמה מחדש." : "Choose a local or accessible network folder. Backups update while the app is open. Choose the folder and unlock again after reopening."}</p>
+            <button type="button" className="primary-button"
+              disabled={busy || !folderBackup.supported || folderBackup.active || status !== "ready" || passphrase.length < 16 || passphrase !== confirmPhrase}
+              onClick={() => run("folder")}>{he ? "בחירת תיקייה והפעלת גיבוי" : "Choose folder and enable backup"}</button>
+            {folderBackup.active && <>
+              <button type="button" disabled={folderBackup.status === "saving"} onClick={folderBackup.refresh}>{he ? "גיבוי עכשיו" : "Back up now"}</button>
+              <button type="button" onClick={folderBackup.stop}>{he ? "הפסקת גיבוי לתיקייה" : "Stop folder backup"}</button>
+            </>}
+            {!folderBackup.supported && <p>{he ? "בחירת תיקייה אינה זמינה בדפדפן. ניתן להפיק קובץ ידנית." : "Folder access is unavailable. Manual export remains available."}</p>}
+            <p role={folderBackup.status === "error" ? "alert" : "status"}>
+              {folderBackup.status === "error" ? (he ? "הגיבוי לתיקייה לא אומת. בדקי הרשאות וחיבור לתיקייה." : "Folder backup not verified. Check folder access and connectivity.") :
+                folderBackup.status === "saving" ? (he ? "שומר גיבוי מוצפן..." : "Saving encrypted backup...") :
+                folderBackup.status === "ready" ? (he ? "קובץ הגיבוי נכתב ואומת" : "Backup file written and verified") :
+                (he ? "גיבוי אוטומטי לתיקייה כבוי" : "Automatic folder backup off")}
+            </p>
+            {folderBackup.lastSavedAt && <p>{he ? "גיבוי אחרון שאומת: " : "Last verified backup: "}{new Date(folderBackup.lastSavedAt).toLocaleString()}</p>}
+          </div>
+        )}
         <label>
           {he ? "בחירת קובץ לבדיקת שחזור" : "Select archive to verify recovery"}
           <input type="file" accept=".json,application/json" disabled={busy} onChange={e => setFile(e.target.files?.[0] ?? null)} />

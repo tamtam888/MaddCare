@@ -1160,20 +1160,25 @@ export function usePatients() {
     alert(`Full sync finished. Success: ${successCount}.${skippedSummary}`);
   };
 
-  const readDailyBackup = async () => {
+  const readDailyBackup = useCallback(async () => {
     if (!identity.therapistId || identity.therapistId === "local-therapist" ||
         pendingStorageKey(getCurrentIdentity()) !== journalKey ||
         localStorage.getItem("mc_logged_in") !== "1") {
       throw new Error("Backup session is unavailable");
     }
-    await persistChainRef.current;
+    if (await persistChainRef.current === false) throw new Error("Latest local save failed");
     await backupChainRef.current;
     const backup = await idbGet(`patients_daily_backup_v1:${journalKey}`);
     if (pendingStorageKey(getCurrentIdentity()) !== journalKey ||
         localStorage.getItem("mc_logged_in") !== "1") throw new Error("Backup session changed");
-    if (!backup?.current) throw new Error("No completed recovery checkpoint");
+    const committed = committedBackupRef.current;
+    if (!backup?.current || !committed || backupDayRef.current !== localBackupDay() ||
+        JSON.stringify(backup.current.patients) !== JSON.stringify(committed.patients) ||
+        JSON.stringify(backup.current.pending) !== JSON.stringify(committed.pending)) {
+      throw new Error("Latest recovery checkpoint has not been verified");
+    }
     return { ...backup, scope: journalKey };
-  };
+  }, [identity.therapistId, journalKey]);
 
   const restoreDailyBackup = async (backup, previewOnly = true) => {
     if (!activeRef.current || !localCacheReady.current || !journalReady.current ||

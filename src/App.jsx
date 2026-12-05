@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { get, set } from "idb-keyval";
 import { usePatients } from "./hooks/usePatients";
+import { useLocalBackupFolder } from "./hooks/useLocalBackupFolder.js";
 import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 
 import PrivacyGate from "./components/PrivacyGate";
@@ -125,6 +126,15 @@ function PatientStorageNotice({ status, backupStatus }) {
   );
 }
 
+// Stable route wrapper: saving a record must not remount the settings page.
+function RequireAuth({ element, storageStatus }) {
+  if (!isLoggedIn()) return <Navigate to="/login" replace />;
+  if (storageStatus === "loading") {
+    return <div className="app-loading" role="status">Loading saved patients...</div>;
+  }
+  return element;
+}
+
 function App() {
   const location = useLocation();
   const loggedIn = isLoggedIn();
@@ -135,6 +145,10 @@ function App() {
 
   const [medplumProfile, setMedplumProfile] = useState(null);
   const [authReady, setAuthReady] = useState(false);
+  const folderBackup = useLocalBackupFolder({
+    enabled: loggedIn && authReady,
+    readDailyBackup: patientsState.readDailyBackup,
+  });
 
   const { isExpired: trialExpired, daysLeft: trialDaysLeft } = useTrialStatus();
 
@@ -242,16 +256,6 @@ function App() {
     return <div className="app-loading">Loading MedicalCare...</div>;
   }
 
-  const RequireAuth = ({ element }) => {
-    if (!isLoggedIn()) return <Navigate to="/login" replace />;
-    if (patientsState.localStorageStatus === "loading") {
-      return <div className="app-loading" role="status">Loading saved patients...</div>;
-    }
-    return element;
-  };
-
-  const RedirectRoot = () => <Navigate to={loggedIn ? "/dashboard" : "/login"} replace />;
-
   const isLoginRoute = location.pathname === "/login";
 
   return (
@@ -287,7 +291,7 @@ function App() {
         <main className="app-main">
           <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
           <Routes>
-            <Route path="/" element={<RedirectRoot />} />
+            <Route path="/" element={<Navigate to={loggedIn ? "/dashboard" : "/login"} replace />} />
 
             <Route
               path="/login"
@@ -300,12 +304,12 @@ function App() {
               }
             />
 
-            <Route path="/dashboard" element={<RequireAuth element={<DashboardPage patients={patients} />} />} />
+            <Route path="/dashboard" element={<RequireAuth storageStatus={patientsState.localStorageStatus} element={<DashboardPage patients={patients} />} />} />
 
             <Route
               path="/users"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={<UsersPage handleSyncAllTherapistsToMedplum={handleSyncAllTherapistsToMedplum} />}
                 />
               }
@@ -314,7 +318,7 @@ function App() {
             <Route
               path="/patients"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <PatientsPage
                       patients={patientsState.patients}
@@ -334,7 +338,7 @@ function App() {
             <Route
               path="/patients/:idNumber"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <PatientDetailsPage
                       patients={patientsState.patients}
@@ -361,7 +365,7 @@ function App() {
             <Route
               path="/treatment"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <TreatmentPage
                       patients={patientsState.patients}
@@ -375,7 +379,7 @@ function App() {
             <Route
               path="/media"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <MediaPage selectedPatient={patientsState.selectedPatient} patients={patientsState.patients} />
                   }
@@ -386,7 +390,7 @@ function App() {
             <Route
               path="/data/care-plan"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <CarePlansPage
                       patients={patientsState.patients}
@@ -400,7 +404,7 @@ function App() {
             <Route
               path="/data/appointment"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <CalendarTreatmentsPage
                       medplumProfile={medplumProfile}
@@ -413,9 +417,10 @@ function App() {
 
             <Route
               path="/settings"
-              element={<RequireAuth element={<SettingsPage
+              element={<RequireAuth storageStatus={patientsState.localStorageStatus} element={<SettingsPage
                 readDailyBackup={patientsState.readDailyBackup}
                 restoreDailyBackup={patientsState.restoreDailyBackup}
+                folderBackup={folderBackup}
                 dailyBackupStatus={patientsState.dailyBackupStatus}
               />} />}
             />
