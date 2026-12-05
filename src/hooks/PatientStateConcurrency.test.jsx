@@ -467,3 +467,40 @@ describe("local-only recovery integration", () => {
     expect(loadPatientsFromSupabase).not.toHaveBeenCalled();
   });
 });
+
+describe("demographic form patches", () => {
+  it("preserves concurrent clinical data and untouched demographic fields", async () => {
+    const { result } = await renderReadyPatients();
+    const submit = result.current.handleUpdatePatient;
+    medplum.getAccessToken.mockReturnValue(null);
+    await act(async () => {
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "later-report", name: "Synthetic report" });
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0102", videoConsentGiven: true });
+      await submit({ _formPatch: true, _originalIdNumber: alpha.idNumber, firstName: "Edited", reports: [{ id: "stale" }], videoConsentGiven: false });
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({
+      firstName: "Edited", phone: "555-0102", videoConsentGiven: true,
+      reports: [{ id: "later-report" }], history: [{ id: "later-report" }],
+    });
+  });
+  it("keeps status aliases consistent and honors intentional clearing", async () => {
+    const { result } = await renderReadyPatients();
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { clinicalStatus: "Stable", email: "test@example.invalid" });
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({ status: "Stable", clinicalStatus: "Stable" });
+    await act(async () => {
+      await result.current.handleUpdatePatient({ _formPatch: true, _originalIdNumber: alpha.idNumber, email: "", status: "Disabled" });
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber)).toMatchObject({ email: "", status: "Disabled", clinicalStatus: "Disabled" });
+  });
+  it("rejects a form submitted after the original record was removed", async () => {
+    const { result } = await renderReadyPatients();
+    const submit = result.current.handleUpdatePatient;
+    await act(async () => {
+      await result.current.handleDeletePatient(alpha.idNumber);
+      expect(await submit({ _formPatch: true, _originalIdNumber: alpha.idNumber, firstName: "Late edit" })).toBe(false);
+    });
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+  });
+});

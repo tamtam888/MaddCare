@@ -113,7 +113,11 @@ function normalizeInitialValues(initialValues) {
 
   return {
     ...defaultValues,
-    ...initialValues,
+    firstName: initialValues.firstName ?? "",
+    lastName: initialValues.lastName ?? "",
+    phone: initialValues.phone ?? "",
+    email: initialValues.email ?? "",
+    gender: initialValues.gender || defaultValues.gender,
     idNumber,
     dob: dobISO,
     dobText,
@@ -133,7 +137,8 @@ function PatientForm({ isOpen, onClose, onSubmit, initialValues }) {
 
 function PatientFormContent({ onClose, onSubmit, initialValues }) {
   const { t } = useLanguage();
-  const [values, setValues] = useState(() => normalizeInitialValues(initialValues));
+  const [baseline] = useState(() => normalizeInitialValues(initialValues));
+  const [values, setValues] = useState(() => ({ ...baseline }));
   const [errors, setErrors] = useState({});
 
   const todayISO = useMemo(() => toISODateOnly(new Date()), []);
@@ -156,7 +161,7 @@ function PatientFormContent({ onClose, onSubmit, initialValues }) {
     const iso = parseDMYToISODateOnly(values.dobText);
     setValues((prev) => ({
       ...prev,
-      dob: iso || prev.dob,
+      dob: iso,
     }));
   }
 
@@ -186,7 +191,7 @@ function PatientFormContent({ onClose, onSubmit, initialValues }) {
       e.email = t('errEmailFormat');
     }
 
-    const dobISO = v.dob || parseDMYToISODateOnly(v.dobText);
+    const dobISO = parseDMYToISODateOnly(v.dobText);
     if (v.dobText && !dobISO) {
       e.dob = t('errDobFormat');
     } else if (dobISO && dobISO > todayISO) {
@@ -200,50 +205,39 @@ function PatientFormContent({ onClose, onSubmit, initialValues }) {
   function handleSubmit(e) {
     e.preventDefault();
 
-    const dobISO = values.dob || parseDMYToISODateOnly(values.dobText);
+    const dobISO = parseDMYToISODateOnly(values.dobText);
     const nextValues = { ...values, dob: dobISO };
 
     if (!validate(nextValues)) return;
 
-    const base = initialValues ? { ...initialValues } : {};
-    const trimmedIdNumber = nextValues.idNumber.trim();
-
-    const prepared = {
-      ...base,
-      ...nextValues,
-      _originalIdNumber: base.idNumber || base.id || trimmedIdNumber,
-      idNumber: trimmedIdNumber,
-      id: base.idNumber || base.id || trimmedIdNumber,
-
-      firstName: nextValues.firstName.trim(),
-      lastName: nextValues.lastName.trim(),
-      phone: nextValues.phone.trim(),
-      email: nextValues.email.trim(),
-
-      street: nextValues.street.trim(),
-      city: nextValues.city.trim(),
-      zipCode: nextValues.zipCode.trim(),
-
-      status: nextValues.status,
-      clinicalStatus: nextValues.status,
-
-      dob: nextValues.dob || "",
-
-      primaryCareDiscipline: CARE_DISCIPLINES.includes(nextValues.primaryCareDiscipline)
-        ? nextValues.primaryCareDiscipline
-        : "",
-
-      conditions: nextValues.conditions
-        ? nextValues.conditions
-            .split(",")
-            .map((c) => c.trim())
-            .filter(Boolean)
-        : [],
-    };
-
-    delete prepared.dobText;
-
-    onSubmit?.(prepared);
+    // Only form-owned fields are included. Clinical collections, ownership,
+    // consent, and sync metadata never belong to a demographic form draft.
+    const fields = (v) => ({
+      idNumber: v.idNumber.trim(),
+      firstName: v.firstName.trim(),
+      lastName: v.lastName.trim(),
+      phone: v.phone.trim(),
+      email: v.email.trim(),
+      street: v.street.trim(),
+      city: v.city.trim(),
+      zipCode: v.zipCode.trim(),
+      gender: v.gender,
+      status: v.status,
+      dob: v.dob || "",
+      primaryCareDiscipline: CARE_DISCIPLINES.includes(v.primaryCareDiscipline)
+        ? v.primaryCareDiscipline : "",
+      conditions: v.conditions ? v.conditions.split(",").map(c => c.trim()).filter(Boolean) : [],
+    });
+    const prepared = fields(nextValues);
+    if (initialValues) {
+      const original = fields(baseline);
+      const changed = Object.fromEntries(Object.entries(prepared).filter(
+        ([key, value]) => JSON.stringify(value) !== JSON.stringify(original[key])
+      ));
+      onSubmit?.({ ...changed, _originalIdNumber: original.idNumber, _formPatch: true });
+    } else {
+      onSubmit?.({ ...prepared, id: prepared.idNumber, clinicalStatus: prepared.status });
+    }
   }
 
 

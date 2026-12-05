@@ -512,30 +512,30 @@ export function usePatients() {
   };
 
   const handleUpdatePatient = async (updatedPatient) => {
-    if (!updatedPatient) return;
+    if (!updatedPatient) return false;
 
-    const newIdNumber = trimId(updatedPatient.idNumber);
+    const requestedId = trimId(updatedPatient.idNumber);
     const oldIdNumber =
-      trimId(updatedPatient._originalIdNumber) || trimId(editingPatient?.idNumber) || newIdNumber;
-
-    if (!newIdNumber && !oldIdNumber) {
-      alert("ID number is required.");
-      return;
+      trimId(updatedPatient._originalIdNumber) || trimId(editingPatient?.idNumber) || requestedId;
+    const current = findPatientById(oldIdNumber);
+    if (!oldIdNumber || !current) {
+      alert("The patient no longer exists in the current list.");
+      return false;
     }
-
-    const finalIdNumber = newIdNumber || oldIdNumber;
+    const newIdNumber = requestedId || oldIdNumber;
+    const finalIdNumber = newIdNumber;
 
     if (
       newIdNumber &&
       oldIdNumber &&
       newIdNumber !== oldIdNumber &&
-      getPatients().some((p) => {
+      [...getPatients(), ...cachedPatientsRef.current].some((p) => {
         const pid = trimId(p.idNumber);
         return pid === newIdNumber && pid !== oldIdNumber;
       })
     ) {
       alert("Another patient already uses this ID number.");
-      return;
+      return false;
     }
 
     if (oldIdNumber !== finalIdNumber) {
@@ -543,7 +543,16 @@ export function usePatients() {
       pendingRef.current.delete(oldIdNumber);
       cloudQueueRef.current.delete(oldIdNumber);
     }
-    const cleanedUpdate = cleanUpdate(updatedPatient);
+    const formFields = ["firstName", "lastName", "phone", "email", "street", "city",
+      "zipCode", "gender", "status", "dob", "primaryCareDiscipline", "conditions"];
+    const cleanedUpdate = updatedPatient._formPatch
+      ? Object.fromEntries(formFields.filter(key => Object.hasOwn(updatedPatient, key))
+          .map(key => [key, updatedPatient[key]]))
+      : cleanUpdate(updatedPatient);
+    if (Object.hasOwn(cleanedUpdate, "status")) cleanedUpdate.clinicalStatus = cleanedUpdate.status;
+    delete cleanedUpdate._formPatch;
+    delete cleanedUpdate._originalIdNumber;
+    if (updatedPatient._formPatch && finalIdNumber === oldIdNumber && !Object.keys(cleanedUpdate).length) return true;
 
     let updatedPatientRef = null;
 
@@ -552,15 +561,13 @@ export function usePatients() {
         const pid = trimId(p.idNumber);
         if (!pid) return p;
 
-        const matches = pid === oldIdNumber || pid === newIdNumber;
-        if (!matches) return p;
+        if (pid !== oldIdNumber) return p;
 
-        updatedPatientRef = normalizePatientPreserve({
-          ...p,
-          ...cleanedUpdate,
-          idNumber: finalIdNumber,
-          id: p.id || finalIdNumber,
-        });
+        const merged = { ...p, ...cleanedUpdate, idNumber: finalIdNumber, id: p.id || finalIdNumber };
+        if (["street", "city", "zipCode"].some(key => Object.hasOwn(cleanedUpdate, key))) {
+          merged.address = [merged.street, merged.city, merged.zipCode].filter(Boolean).join(", ");
+        }
+        updatedPatientRef = normalizePatientPreserve(merged);
 
         if (updatedPatientRef && "_originalIdNumber" in updatedPatientRef) {
           delete updatedPatientRef._originalIdNumber;
@@ -581,6 +588,7 @@ export function usePatients() {
         console.error("[Supabase delete old id] failed:", e);
       }
     }
+    return true;
   };
 
   // Explicit inline patches update the latest record, not a copied form snapshot.
@@ -610,6 +618,7 @@ export function usePatients() {
       .filter(key => Object.hasOwn(patch, key) && patch[key] !== undefined)
       .map(key => [key, patch[key]]));
     if (Object.keys(changes).length === 0) return;
+    if (Object.hasOwn(changes, "clinicalStatus")) changes.status = changes.clinicalStatus;
 
     updatePatientsWithSave(prev => prev.map(p => {
       if (trimId(p.idNumber) !== idNumber) return p;

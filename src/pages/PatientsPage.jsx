@@ -81,24 +81,9 @@ function PatientsPage(props) {
   }
 
   function callUpdatePatient(patient) {
-    const id = patient?.idNumber || patient?.id || patient?.medplumId || null;
-
-    if (typeof handleUpdatePatientInline === "function") {
-      if (handleUpdatePatientInline.length >= 2) {
-        handleUpdatePatientInline(id, patient);
-      } else {
-        handleUpdatePatientInline(patient);
-      }
-      return;
-    }
-
-    if (typeof onUpdatePatient === "function") {
-      if (onUpdatePatient.length >= 2) {
-        onUpdatePatient(id, patient);
-      } else {
-        onUpdatePatient(patient);
-      }
-    }
+    // This form emits a scoped demographic patch, not an inline field update.
+    if (typeof onUpdatePatient === "function") return onUpdatePatient(patient);
+    if (typeof handleUpdatePatientInline === "function") return handleUpdatePatientInline(patient);
   }
 
   function callDeletePatient(patient) {
@@ -123,13 +108,12 @@ function PatientsPage(props) {
   }
 
   function callSelectPatient(patient) {
-    if (typeof handleSelectPatient === "function") {
-      handleSelectPatient(patient);
-    } else if (typeof onSelectPatient === "function") {
-      onSelectPatient(patient);
-    }
-
     const id = patient?.idNumber || patient?.id || null;
+    if (typeof handleSelectPatient === "function") {
+      handleSelectPatient(id);
+    } else if (typeof onSelectPatient === "function") {
+      onSelectPatient(id);
+    }
 
     if (id) {
       navigate(`/patients/${encodeURIComponent(id)}`);
@@ -226,10 +210,10 @@ function PatientsPage(props) {
     setEditingPatient(null);
   }
 
-  function handleSubmitForm(prepared) {
+  async function handleSubmitForm(prepared) {
     const isNew = !editingPatient;
     if (editingPatient) {
-      callUpdatePatient(prepared);
+      if (await callUpdatePatient(prepared) === false) return;
     } else {
       callAddPatient(prepared);
     }

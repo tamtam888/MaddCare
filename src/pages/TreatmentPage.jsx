@@ -63,6 +63,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
   };
 
   const handleSave = (payload) => {
+    if (!patientId || String(payload?.patientId || "").trim() !== patientId) return;
     if (typeof onSaveTranscription === "function") onSaveTranscription(payload);
     if (patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
   };
@@ -161,7 +162,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
         </div>
       </div>
 
-      <RecordAudio selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
+      <RecordAudio key={patientId} selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
     </div>
   );
 }
