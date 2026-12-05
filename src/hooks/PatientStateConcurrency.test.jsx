@@ -504,3 +504,62 @@ describe("demographic form patches", () => {
     expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
   });
 });
+
+describe("clinical entry identity and shared sync guard", () => {
+  it("updates an existing report and history entry without duplicating them", async () => {
+    const { result } = await renderReadyPatients();
+    medplum.getAccessToken.mockReturnValue(null);
+    await act(async () => {
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "report-1", name: "First" });
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "report-1", name: "Updated" });
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "report-2", name: "Other" });
+    });
+    const patient = result.current.patients.find(p => p.idNumber === alpha.idNumber);
+    expect(patient.reports.map(r => [r.id, r.name])).toEqual([["report-1", "Updated"], ["report-2", "Other"]]);
+    expect(patient.history.map(h => [h.id, h.title])).toEqual([["report-1", "Updated"], ["report-2", "Other"]]);
+  });
+
+  it("updates a care plan without duplicate history and retains a different entry type with the same ID", async () => {
+    const { result } = await renderReadyPatients();
+    medplum.getAccessToken.mockReturnValue(null);
+    await act(async () => {
+      await result.current.handleSaveReportEntry(alpha.idNumber, { id: "same-id", name: "Report" });
+      await result.current.handleSaveCarePlanEntry(alpha.idNumber, { id: "same-id", title: "Plan" });
+      await result.current.handleSaveCarePlanEntry(alpha.idNumber, { id: "same-id", title: "Updated plan" });
+      result.current.handleDeleteReport(alpha.idNumber, "same-id");
+    });
+    const patient = result.current.patients.find(p => p.idNumber === alpha.idNumber);
+    expect(patient.carePlans).toEqual([expect.objectContaining({ id: "same-id", title: "Updated plan" })]);
+    expect(patient.history).toEqual([expect.objectContaining({ id: "same-id", type: "careplan", title: "Updated plan" })]);
+    expect(patient.reports).toEqual([]);
+  });
+
+  it("shares the in-flight guard between single and bulk Medplum sync", async () => {
+    const { result } = await renderReadyPatients();
+    const pending = deferred();
+    const operation = startBulk(result, pending);
+    await act(async () => { await result.current.handleSyncPatientToMedplum(alpha.idNumber); });
+    expect(ensureMedplumPatient).toHaveBeenCalledTimes(1);
+    await act(async () => { pending.resolve("remote-alpha"); await operation; });
+    expect(ensureMedplumPatient).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not apply a late sync result to a replacement record with the same IDs", async () => {
+    const { result } = await renderReadyPatients();
+    const pending = deferred();
+    ensureMedplumPatient.mockImplementationOnce(() => pending.promise);
+    let operation;
+    act(() => { operation = result.current.handleSyncPatientToMedplum(alpha.idNumber); });
+    await act(async () => {
+      await result.current.handleDeletePatient(alpha.idNumber);
+      medplum.getAccessToken.mockReturnValue(null);
+      await result.current.handleCreatePatient({ ...alpha, firstName: "Replacement" });
+      pending.resolve("stale-remote-id");
+      await operation;
+    });
+    const replacement = result.current.patients.find(p => p.idNumber === alpha.idNumber);
+    expect(replacement.firstName).toBe("Replacement");
+    expect(replacement.medplumId).not.toBe("stale-remote-id");
+    expect(replacement.medplumSyncStatus).toBe("local");
+  });
+});

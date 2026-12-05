@@ -38,6 +38,23 @@ function pendingStorageKey(identity) {
   return "patients_pending_v1:" + encodeURIComponent(identity.therapistId || "local") + ":" + (identity.isAdmin ? "admin" : "therapist");
 }
 
+// A repeated save for a stable entry ID updates that entry instead of
+// appending another copy. Other entry types and IDs remain untouched.
+function upsertClinicalEntry(items, entry, matches = item => item?.id === entry.id) {
+  const result = [];
+  let replaced = false;
+  for (const item of ensureArray(items)) {
+    if (!matches(item)) {
+      result.push(item);
+    } else if (!replaced) {
+      result.push({ ...item, ...entry });
+      replaced = true;
+    }
+  }
+  if (!replaced) result.push(entry);
+  return result;
+}
+
 export function usePatients() {
   const {
     patients,
@@ -55,6 +72,8 @@ export function usePatients() {
   const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
 
   const cachedPatientsRef = useRef([]);
+  const medplumSyncInFlight = useRef(new Set());
+  const patientEpochs = useRef(new Map());
   const localCacheReady = useRef(false);
   const conflictedIds = useRef(new Set());
   const persistChainRef = useRef(Promise.resolve());
@@ -363,7 +382,9 @@ export function usePatients() {
     });
   };
 
-  const patientIdExists = (idNumber) => getPatients().some((p) => trimId(p.idNumber) === trimId(idNumber));
+  const patientIdExists = (idNumber) => [...getPatients(), ...cachedPatientsRef.current].some((p) => trimId(p.idNumber) === trimId(idNumber));
+  const patientEpoch = id => patientEpochs.current.get(id) || 0;
+  const invalidatePatient = id => patientEpochs.current.set(id, patientEpoch(id) + 1);
 
   async function syncOnePatientToMedplum(patient) {
     if (!hasMedplumSession()) throw new Error("No Medplum session");
@@ -444,6 +465,38 @@ export function usePatients() {
     return medplumId;
   }
 
+  // All full-patient sync entry points share one in-flight guard. Completion
+  // can patch only the same still-existing local record, never a replacement.
+  async function syncPatientOnce(patient) {
+    const id = trimId(patient?.idNumber);
+    if (!id || medplumSyncInFlight.current.has(id)) return "skipped";
+    const epoch = patientEpoch(id);
+    const stillCurrent = () => {
+      const current = findPatientById(id);
+      return activeRef.current && patientEpoch(id) === epoch && current?.id === patient.id;
+    };
+    if (!stillCurrent()) return "skipped";
+    medplumSyncInFlight.current.add(id);
+    const patch = changes => {
+      if (!stillCurrent()) return false;
+      updatePatientsWithSave(prev => prev.map(p =>
+        trimId(p.idNumber) === id && p.id === patient.id ? { ...p, ...changes } : p
+      ));
+      return true;
+    };
+    try {
+      patch({ medplumSyncStatus: "syncing" });
+      const medplumId = await syncOnePatientToMedplum(patient);
+      return patch({ medplumId, medplumSyncedAt: new Date().toISOString(), medplumSyncStatus: "ok" })
+        ? "ok" : "skipped";
+    } catch (error) {
+      if (!patch({ medplumSyncStatus: "error" })) return "skipped";
+      throw error;
+    } finally {
+      medplumSyncInFlight.current.delete(id);
+    }
+  }
+
   const handleCreatePatient = async (formData) => {
     const idNumber = trimId(formData?.idNumber);
     if (!idNumber) {
@@ -487,27 +540,8 @@ export function usePatients() {
     setEditingPatient(null);
 
     if (hasMedplumSession()) {
-      try {
-        const medplumId = await syncOnePatientToMedplum(newPatient);
-        updatePatientsWithSave((prev) =>
-          prev.map((p) =>
-            trimId(p.idNumber) === idNumber
-              ? {
-                  ...p,
-                  medplumId,
-                  medplumSyncedAt: new Date().toISOString(),
-                  medplumSyncStatus: "ok",
-                }
-              : p
-          )
-        );
-      } catch {
-        updatePatientsWithSave((prev) =>
-          prev.map((p) =>
-            trimId(p.idNumber) === idNumber ? { ...p, medplumSyncStatus: "error" } : p
-          )
-        );
-      }
+      try { await syncPatientOnce(newPatient); }
+      catch (error) { console.error("[patients] initial Medplum sync failed", error); }
     }
   };
 
@@ -540,6 +574,7 @@ export function usePatients() {
 
     if (oldIdNumber !== finalIdNumber) {
       // The replacement record carries the local edits; do not replay the old ID.
+      invalidatePatient(oldIdNumber);
       pendingRef.current.delete(oldIdNumber);
       cloudQueueRef.current.delete(oldIdNumber);
     }
@@ -675,6 +710,7 @@ export function usePatients() {
       return;
     }
 
+    invalidatePatient(id);
     pendingRef.current.delete(id);
     updatePatientsWithSave((prev) => prev.filter((p) => trimId(p.idNumber) !== id));
     setCloudSyncStatus((prev) => {
@@ -932,18 +968,15 @@ export function usePatients() {
 
         updatedPatientRef = normalizePatientPreserve({
           ...p,
-          reports: [...ensureArray(p.reports), rep],
-          history: [
-            ...ensureArray(p.history),
-            {
-              id: rep.id,
-              type: "report",
-              title: rep.name || "Report",
-              date: rep.uploadedAt || now,
-              summary: repDescription || "Report saved to patient.",
-              audioData: null,
-            },
-          ],
+          reports: upsertClinicalEntry(p.reports, rep),
+          history: upsertClinicalEntry(p.history, {
+            id: rep.id,
+            type: "report",
+            title: rep.name || "Report",
+            date: rep.uploadedAt || now,
+            summary: repDescription || "Report saved to patient.",
+            audioData: null,
+          }, item => item?.id === rep.id && item?.type === "report"),
         });
 
         return updatedPatientRef;
@@ -988,7 +1021,7 @@ export function usePatients() {
         if (trimId(p.idNumber) !== trimmedId) return p;
 
         const nextReports = ensureArray(p.reports).filter((r) => r?.id !== reportId);
-        const nextHistory = ensureArray(p.history).filter((h) => h?.id !== reportId);
+        const nextHistory = ensureArray(p.history).filter((h) => h?.id !== reportId || h?.type !== "report");
 
         updatedPatientRef = normalizePatientPreserve({
           ...p,
@@ -1037,8 +1070,8 @@ export function usePatients() {
 
         updatedPatientRef = normalizePatientPreserve({
           ...p,
-          carePlans: [...ensureArray(p.carePlans), cp],
-          history: [...ensureArray(p.history), historyItem],
+          carePlans: upsertClinicalEntry(p.carePlans, cp),
+          history: upsertClinicalEntry(p.history, historyItem, item => item?.id === cp.id && item?.type === "careplan"),
         });
 
         return updatedPatientRef;
@@ -1068,41 +1101,17 @@ export function usePatients() {
   const handleSyncPatientToMedplum = async (idNumber) => {
     const pid = trimId(idNumber);
     if (!pid) return;
-
     if (!hasMedplumSession()) {
       alert("Please sign in first.");
       return;
     }
-
-    updatePatientsWithSave((prev) =>
-      prev.map((p) => (trimId(p.idNumber) === pid ? { ...p, medplumSyncStatus: "syncing" } : p))
-    );
-
     const patient = findPatientById(pid);
     if (!patient) return;
-
     try {
-      const medplumId = await syncOnePatientToMedplum(patient);
-
-      updatePatientsWithSave((prev) =>
-        prev.map((p) =>
-          trimId(p.idNumber) === pid
-            ? {
-                ...p,
-                medplumId,
-                medplumSyncedAt: new Date().toISOString(),
-                medplumSyncStatus: "ok",
-              }
-            : p
-        )
-      );
-
-      alert("Patient synced to Medplum.");
-    } catch (e) {
-      console.error("[handleSyncPatientToMedplum] Failed:", e);
-      updatePatientsWithSave((prev) =>
-        prev.map((p) => (trimId(p.idNumber) === pid ? { ...p, medplumSyncStatus: "error" } : p))
-      );
+      const result = await syncPatientOnce(patient);
+      if (result === "ok") alert("Patient synced to Medplum.");
+    } catch (error) {
+      console.error("[handleSyncPatientToMedplum] Failed:", error);
       alert("Failed to sync patient to Medplum. Check console.");
     }
   };
@@ -1114,7 +1123,9 @@ export function usePatients() {
     }
 
     // Capture only which records were requested, not a replacement patient list.
-    const requested = getPatients().map(p => ({ idNumber: trimId(p.idNumber), id: p.id }));
+    const requested = getPatients().map(p => ({
+      idNumber: trimId(p.idNumber), id: p.id, epoch: patientEpoch(trimId(p.idNumber)),
+    }));
     const confirmSync = confirm(
       `This will sync ${requested.length} patients and all their history/reports/care plans to Medplum. Continue?`
     );
@@ -1127,34 +1138,18 @@ export function usePatients() {
 
     for (const target of requested) {
       const current = findPatientById(target.idNumber);
-      if (!current || current.id !== target.id) {
+      if (!current || current.id !== target.id || patientEpoch(target.idNumber) !== target.epoch) {
         skippedCount++;
         continue;
       }
 
-      // A completed request must not replace newer clinical or demographic data.
-      // Do not insert a record that has been removed while awaiting the network.
-      const patchSyncStatus = (patch) => {
-        updatePatientsWithSave(prev => prev.map(p =>
-          trimId(p.idNumber) === target.idNumber && p.id === target.id
-            ? { ...p, ...patch }
-            : p
-        ));
-      };
-
-      patchSyncStatus({ medplumSyncStatus: "syncing" });
       try {
-        const medplumId = await syncOnePatientToMedplum(current);
-        patchSyncStatus({
-          medplumId,
-          medplumSyncedAt: new Date().toISOString(),
-          medplumSyncStatus: "ok",
-        });
-        successCount++;
-      } catch (e) {
-        patchSyncStatus({ medplumSyncStatus: "error" });
+        const result = await syncPatientOnce(current);
+        if (result === "ok") successCount++;
+        else skippedCount++;
+      } catch (error) {
         errorCount++;
-        errors.push(e?.message || "Unknown error");
+        errors.push(error?.message || "Unknown error");
       }
     }
 

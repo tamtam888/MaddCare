@@ -626,8 +626,7 @@ function PatientDetailsSession({
               const patientId = currentPatient?.idNumber;
               if (!patientId) return;
 
-              handleSelectPatient?.(patientId);
-
+              // Saving a report must not change another screen's selection.
               if (typeof handleSaveReportEntry === "function") {
                 handleSaveReportEntry(patientId, entry);
                 return;
