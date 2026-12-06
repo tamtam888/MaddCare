@@ -1,0 +1,54 @@
+name: Pilot refactor verification
+on:
+  push:
+    branches: [fix/pilot-data-persistence-20261203]
+  pull_request:
+    branches: [pilot-therapists-v1]
+permissions:
+  contents: read
+concurrency:
+  group: pilot-verification-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    # The dedicated branch already has a push run for the identical source commit.
+    # Keep PR checks for other branches.
+    if: github.event_name != 'pull_request' || github.head_ref != 'fix/pilot-data-persistence-20261203' || github.event.pull_request.head.repo.full_name != github.repository
+    # Pin a runner supported by the locked Playwright version.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: ESLint (zero warnings)
+        run: npm run lint -- --max-warnings 0
+        if: ${{ !cancelled() }}
+      - run: npm run test:run
+        if: ${{ !cancelled() }}
+      - run: npm run build
+        if: ${{ !cancelled() }}
+      - name: Install Chromium for isolated smoke tests
+        run: npx playwright install --with-deps chromium
+      - name: Smoke-test the production build (no live services)
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          npx playwright test tests/pilot-smoke.spec.js --project=chromium --reporter=line --retries=0
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+        if: ${{ !cancelled() }}
+      - name: Audit all dependencies
+        run: npm audit
+        if: ${{ !cancelled() }}

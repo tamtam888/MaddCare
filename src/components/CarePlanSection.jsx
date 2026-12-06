@@ -94,8 +94,9 @@ function buildCarePlanDescription(draft, t) {
   return parts.join(" | ");
 }
 
-export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePlanEntry }) {
+export default function CarePlanSection({ patient, onUpdatePatient, onPatchPatient, onSaveCarePlanEntry }) {
   const fileRef = useRef(null);
+  const importRequest = useRef(0);
   const draft = patient?.carePlanDraft || null;
 
   const [exportOpen, setExportOpen] = useState(false);
@@ -109,7 +110,10 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
       }
     };
     document.addEventListener("mousedown", onClickOutside);
-    return () => document.removeEventListener("mousedown", onClickOutside);
+    return () => {
+      document.removeEventListener("mousedown", onClickOutside);
+      importRequest.current += 1;
+    };
   }, []);
 
   const meta = useMemo(() => {
@@ -121,10 +125,15 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
   }, [draft]);
 
   function updateDraft(nextDraft) {
-    onUpdatePatient?.({
-      ...patient,
-      carePlanDraft: nextDraft,
-    });
+    if (onPatchPatient) {
+      return onPatchPatient(current => {
+        const next = typeof nextDraft === "function" ? nextDraft(current.carePlanDraft) : nextDraft;
+        return next === undefined ? {} : { carePlanDraft: next };
+      });
+    } else {
+      const next = typeof nextDraft === "function" ? nextDraft(draft) : nextDraft;
+      if (next !== undefined) return onUpdatePatient?.({ ...patient, carePlanDraft: next });
+    }
   }
 
   function createDraft() {
@@ -146,15 +155,29 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
     const file = e?.target?.files?.[0];
     if (!file) return;
 
+    const request = ++importRequest.current;
+    const original = JSON.stringify(draft ?? null);
     try {
       const parsed = JSON.parse(await file.text());
+      if (request !== importRequest.current) return;
       const normalized = normalizeImportedCarePlan(parsed);
       if (!normalized) throw new Error();
-      updateDraft({ ...normalized, updatedAt: new Date().toISOString() });
+      let changedMeanwhile = false;
+      await updateDraft(current => {
+        if (request !== importRequest.current) return undefined;
+        if (JSON.stringify(current ?? null) !== original) {
+          changedMeanwhile = true;
+          return undefined;
+        }
+        return { ...normalized, updatedAt: new Date().toISOString() };
+      });
+      if (changedMeanwhile && request === importRequest.current) {
+        alert("The care plan changed during import. Your current edits were preserved. Please import again.");
+      }
     } catch {
-      alert("Invalid care plan file.");
+      if (request === importRequest.current) alert("Invalid care plan file.");
     } finally {
-      if (e.target) e.target.value = "";
+      if (request === importRequest.current && e.target) e.target.value = "";
     }
   }
 
@@ -177,36 +200,25 @@ export default function CarePlanSection({ patient, onUpdatePatient, onSaveCarePl
     downloadFhirJson(filename, bundle);
   }
 
-  function onGoalsChange(nextGoals) {
-    const next = {
-      ...(draft || {
+  function changeDraftField(field, value) {
+    updateDraft(current => ({
+      ...(current || {
         id: createId("cp"),
         title: "Care plan",
-        updatedAt: new Date().toISOString(),
         goals: [],
         exercises: [],
       }),
-      goals: nextGoals,
-      exercises: draft?.exercises || [],
+      [field]: value,
       updatedAt: new Date().toISOString(),
-    };
-    updateDraft(next);
+    }));
+  }
+
+  function onGoalsChange(nextGoals) {
+    changeDraftField("goals", nextGoals);
   }
 
   function onExercisesChange(nextExercises) {
-    const next = {
-      ...(draft || {
-        id: createId("cp"),
-        title: "Care plan",
-        updatedAt: new Date().toISOString(),
-        goals: [],
-        exercises: [],
-      }),
-      goals: draft?.goals || [],
-      exercises: nextExercises,
-      updatedAt: new Date().toISOString(),
-    };
-    updateDraft(next);
+    changeDraftField("exercises", nextExercises);
   }
 
   function handleSaveCarePlan() {

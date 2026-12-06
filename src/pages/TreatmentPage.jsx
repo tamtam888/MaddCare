@@ -63,6 +63,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
   };
 
   const handleSave = (payload) => {
+    if (!patientId || String(payload?.patientId || "").trim() !== patientId) return;
     if (typeof onSaveTranscription === "function") onSaveTranscription(payload);
     if (patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
   };
@@ -92,14 +93,14 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
         </div>
 
         <div className="treatment-list">
-          {(filtered || []).map((p) => {
+          {(filtered || []).map((p, index) => {
             const id = getPatientKey(p);
             const name = getPatientName(p);
             const initials = getInitials(p);
             const genderClass = getGenderClass(p);
 
             return (
-              <div key={id || `${name}_${Math.random()}`} className="treatment-item">
+              <div key={id || `${name}_${index}`} className="treatment-item">
                 <div className="treatment-item-left">
                   <div className={`treatment-avatar treatment-avatar-${genderClass}`}>{initials}</div>
 
@@ -161,7 +162,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
         </div>
       </div>
 
-      <RecordAudio selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
+      <RecordAudio key={patientId} selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
     </div>
   );
 }

@@ -86,12 +86,15 @@ function dedupeHistory(entries) {
     if (!e) continue;
 
     const id = String(e.id || "");
-    if (id && seenById.has(id)) continue;
-    if (id) seenById.add(id);
-
-    const sig = entrySignature(e);
-    if (seenBySig.has(sig)) continue;
-    seenBySig.add(sig);
+    if (id) {
+      // Different valid IDs can represent separate visits with identical text.
+      if (seenById.has(id)) continue;
+      seenById.add(id);
+    } else {
+      const sig = entrySignature(e);
+      if (seenBySig.has(sig)) continue;
+      seenBySig.add(sig);
+    }
 
     result.push(e);
   }
@@ -141,6 +144,7 @@ function AudioFromId({ audioId }) {
 
   useEffect(() => {
     let revokeUrl = "";
+    let cancelled = false;
 
     async function run() {
       setError("");
@@ -149,6 +153,7 @@ function AudioFromId({ audioId }) {
 
       try {
         const blob = await loadAudioBlob(audioId);
+        if (cancelled) return;
         if (!blob) {
           setError(t('audioFileNotFound'));
           return;
@@ -157,16 +162,17 @@ function AudioFromId({ audioId }) {
         revokeUrl = url;
         setSrc(url);
       } catch {
-        setError(t('audioLoadFailed'));
+        if (!cancelled) setError(t('audioLoadFailed'));
       }
     }
 
     run();
 
     return () => {
+      cancelled = true;
       if (revokeUrl) URL.revokeObjectURL(revokeUrl);
     };
-  }, [audioId]);
+  }, [audioId, t]);
 
   if (error) return <div className="history-summary history-summary-audio-only">{error}</div>;
   if (!src) return null;
@@ -174,11 +180,12 @@ function AudioFromId({ audioId }) {
   return <audio controls preload="metadata" src={src} />;
 }
 
-export default function PatientHistory({ patient, history, onChangeHistory, selectedIds, onToggleSelected }) {
+export default function PatientHistory({ patient, history, onChangeHistory, onMutateHistory, selectedIds, onToggleSelected }) {
   const [filterType, setFilterType] = useState("all");
   const [searchText, setSearchText] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [originalDraft, setOriginalDraft] = useState(null);
   const { t } = useLanguage();
 
   const allEntries = useMemo(() => {
@@ -186,15 +193,12 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return dedupeHistory(source);
   }, [history, patient?.history]);
 
-  useEffect(() => {
-    if (editingId && draft) {
-      const stillExists = allEntries.some((e) => e?.id === editingId);
-      if (!stillExists) {
-        setEditingId(null);
-        setDraft(null);
-      }
-    }
-  }, [allEntries, editingId, draft]);
+  // Discard an edit only when its entry no longer exists.
+  if (editingId && draft && !allEntries.some((entry) => entry?.id === editingId)) {
+    setEditingId(null);
+    setDraft(null);
+    setOriginalDraft(null);
+  }
 
   const filteredEntries = useMemo(() => {
     let entries = allEntries;
@@ -215,53 +219,66 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return [...entries].sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
   }, [allEntries, filterType, searchText]);
 
-  const emitChange = (next) => {
-    if (typeof onChangeHistory === "function") {
-      onChangeHistory(dedupeHistory(next));
+  const emitChange = (mutate) => {
+    if (typeof onMutateHistory === "function") {
+      onMutateHistory(mutate);
+    } else if (typeof onChangeHistory === "function") {
+      // The sorted/deduplicated display must never replace raw stored history.
+      onChangeHistory(mutate(normalizeEntries(history ?? patient?.history)));
     }
   };
 
   const handleAdd = () => {
     const entry = createEntry();
-    emitChange([entry, ...allEntries]);
+    emitChange(current => [entry, ...current]);
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
   const handleDelete = (id) => {
-    emitChange(allEntries.filter((e) => e?.id !== id));
+    emitChange(current => current.filter(e => e?.id !== id));
     if (editingId === id) {
       setEditingId(null);
       setDraft(null);
+      setOriginalDraft(null);
     }
   };
 
   const handleEdit = (entry) => {
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
   const handleCancelEdit = () => {
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleSaveEdit = () => {
-    if (!draft || !editingId) return;
+    if (!draft || !editingId || !originalDraft) return;
 
-    const updatedEntry = {
-      ...draft,
-      type: normalizeType(draft.type),
-      date: fromISODateInput(draft.dateInput),
-      title: capitalizeSentences(draft.title || ""),
-      summary: capitalizeSentences(draft.summary || ""),
-    };
-    delete updatedEntry.dateInput;
-
-    emitChange(allEntries.map((e) => (e?.id === editingId ? updatedEntry : e)));
+    // Apply only fields actually edited. Keep a newer audio attachment,
+    // original timestamp and other clinical metadata on the latest entry.
+    const patch = {};
+    for (const field of ["type", "dateInput", "title", "summary", "audioUrl", "audioId"]) {
+      if (draft[field] === originalDraft[field]) continue;
+      if (field === "dateInput") patch.date = fromISODateInput(draft.dateInput);
+      else if (field === "type") patch.type = normalizeType(draft.type);
+      else if (field === "title" || field === "summary") patch[field] = capitalizeSentences(draft[field] || "");
+      else patch[field] = draft[field] || "";
+    }
+    if (Object.keys(patch).length) {
+      emitChange(current => current.map(e => e?.id === editingId ? { ...e, ...patch } : e));
+    }
 
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleDraftChange = (key, value) => {

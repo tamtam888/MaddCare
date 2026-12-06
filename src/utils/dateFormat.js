@@ -20,7 +20,7 @@ export function parseFlexibleDate(value) {
   if (!s) return null;
 
   // DMY: 31/12/2025 or 31-12-2025
-  const m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})(?:\s.*)?$/);
+  const m = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})(?:\s.*)?$/);
   if (m) {
     const dd = Number(m[1]);
     const mm = Number(m[2]);

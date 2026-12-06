@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
 export default function InlineEditable({
   value,
@@ -9,22 +9,24 @@ export default function InlineEditable({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value ?? "");
-
-  useEffect(() => {
-    if (!editing) setDraft(value ?? "");
-  }, [value, editing]);
+  const [original, setOriginal] = useState(value ?? "");
 
   const commit = () => {
     setEditing(false);
     const next = draft ?? "";
-    if (next !== (value ?? "")) onChange?.(next);
+    // An untouched editor must not replace a newer value received in props.
+    if (next !== original && next !== (value ?? "")) onChange?.(next);
   };
 
   if (!editing) {
     return (
       <span
         className={`editable-field ${className}`}
-        onClick={() => setEditing(true)}
+        onClick={() => {
+          setOriginal(value ?? "");
+          setDraft(value ?? "");
+          setEditing(true);
+        }}
       >
         {String(value ?? "").trim().length ? value : placeholder}
       </span>
