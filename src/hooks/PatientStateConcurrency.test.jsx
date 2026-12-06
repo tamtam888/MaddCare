@@ -6,7 +6,7 @@ import { usePatientState } from "./usePatientState.js";
 import PatientHistory from "../components/PatientHistory.jsx";
 import CarePlanSection from "../components/CarePlanSection.jsx";
 import { idbGet, idbSet, loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
-import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
+import { loadPatientsFromSupabase, deletePatientFromSupabase, upsertPatientBatch } from "../utils/patientCloudService.js";
 import { ensureMedplumPatient } from "../utils/patientMedplumService.js";
 import { medplum } from "../medplumClient";
 
@@ -66,6 +66,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   localStorage.clear();
 });
@@ -632,10 +633,65 @@ describe("patient deletion reliability", () => {
     const { result } = await renderReadyPatients();
     const pending = deferred();
     loadPatientsFromSupabase.mockImplementationOnce(() => pending.promise);
-    act(() => window.dispatchEvent(new Event("online")));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
     expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(2);
     await act(async () => { await result.current.handleDeletePatient(alpha.idNumber); });
     await act(async () => { pending.resolve([alpha, beta]); });
     expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+  });
+});
+
+describe("reconnect reconciliation gate", () => {
+  it("never sends a previously queued edit before checking the newly connected cloud, and retains a conflicting edit", async () => {
+    const { result } = await renderReadyPatients();
+    vi.useFakeTimers();
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0120" });
+    });
+    act(() => window.dispatchEvent(new Event("offline")));
+    const remote = deferred();
+    loadPatientsFromSupabase.mockImplementationOnce(() => remote.promise);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+    await act(async () => { remote.resolve([{ ...alpha, phone: "555-0199" }, beta]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0120");
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error");
+    expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([
+      expect.objectContaining({ patient: expect.objectContaining({ phone: "555-0120" }) }),
+    ]);
+  });
+
+  it("sends the durable edit only after reconnect confirms the original cloud version", async () => {
+    const { result } = await renderReadyPatients();
+    vi.useFakeTimers();
+    act(() => window.dispatchEvent(new Event("offline")));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0121" });
+    });
+    const remote = deferred();
+    loadPatientsFromSupabase.mockImplementationOnce(() => remote.promise);
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+    await act(async () => { remote.resolve([alpha, beta]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(upsertPatientBatch).toHaveBeenCalledTimes(1);
+    expect(upsertPatientBatch.mock.calls[0][0]).toEqual([expect.objectContaining({ idNumber: alpha.idNumber, phone: "555-0121" })]);
+    expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([]);
+  });
+
+  it("retains the original patient and does not issue any cloud deletion for an unsupported ID change", async () => {
+    const { result } = await renderReadyPatients();
+    await act(async () => {
+      expect(await result.current.handleUpdatePatient({
+        _formPatch: true, _originalIdNumber: alpha.idNumber, idNumber: "replacement-id",
+      })).toBe(false);
+    });
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([alpha.idNumber, beta.idNumber]);
+    expect(deletePatientFromSupabase).not.toHaveBeenCalled();
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
   });
 });

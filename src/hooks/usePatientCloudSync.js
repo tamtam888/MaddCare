@@ -3,7 +3,7 @@ import { trimId } from "../utils/fhirPatient.js";
 import { normalizePatientPreserve } from "../utils/patientModel.js";
 import { upsertPatientBatch } from "../utils/patientCloudService.js";
 
-export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
+export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcileBeforeSend = false) {
   const cloudQueueRef = useRef(new Map());
   const revisions = useRef(new Map());
   const onlineRef = useRef(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -11,11 +11,12 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
   const running = useRef(false);
   const batchSettled = useRef(Promise.resolve());
   const deleting = useRef(new Set());
+  const paused = useRef(reconcileBeforeSend);
 
   const schedule = useCallback(function scheduleFlush() {
     clearTimeout(timer.current);
     timer.current = setTimeout(async () => {
-      if (!onlineRef.current || running.current || !cloudQueueRef.current.size) return;
+      if (paused.current || !onlineRef.current || running.current || !cloudQueueRef.current.size) return;
       const batch = Array.from(cloudQueueRef.current.values()).filter(
         patient => !deleting.current.has(trimId(patient.idNumber))
       );
@@ -98,9 +99,34 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
     }
   }, [schedule]);
 
+  const pauseCloudSync = useCallback(() => {
+    paused.current = true;
+    clearTimeout(timer.current);
+  }, []);
+
+  const resumeCloudSync = useCallback(() => {
+    if (!onlineRef.current) return;
+    paused.current = false;
+    schedule();
+  }, [schedule]);
+
+  const waitForCloudIdle = useCallback(() => batchSettled.current, []);
+
+  const clearCloudQueue = useCallback(() => {
+    cloudQueueRef.current.clear();
+    revisions.current.clear();
+  }, []);
+
   useEffect(() => {
-    const onOnline = () => { onlineRef.current = true; schedule(); };
-    const onOffline = () => { onlineRef.current = false; };
+    const onOnline = () => {
+      onlineRef.current = true;
+      if (reconcileBeforeSend) pauseCloudSync();
+      else schedule();
+    };
+    const onOffline = () => {
+      onlineRef.current = false;
+      if (reconcileBeforeSend) pauseCloudSync();
+    };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
@@ -108,7 +134,8 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
     };
-  }, [schedule]);
+  }, [schedule, reconcileBeforeSend, pauseCloudSync]);
 
-  return { cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion };
+  return { cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion,
+    pauseCloudSync, resumeCloudSync, waitForCloudIdle, clearCloudQueue };
 }

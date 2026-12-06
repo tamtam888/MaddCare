@@ -185,7 +185,10 @@ export function usePatients() {
     if (changed) await persistPatients(getPatients());
   }, [getPatients, journalKey, persistPatients]);
 
-  const { cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion } = usePatientCloudSync(setCloudSyncStatus, acknowledge);
+  const {
+    cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion,
+    pauseCloudSync, resumeCloudSync, waitForCloudIdle, clearCloudQueue,
+  } = usePatientCloudSync(setCloudSyncStatus, acknowledge, true);
 
   const sendAfterSave = useCallback((entries, saved) => {
     saved.then(success => {
@@ -209,6 +212,8 @@ export function usePatients() {
     let cancelled = false;
     let loaded = false;
     let loadingCloud = false;
+    let needsReconciliation = true;
+    let connectionGeneration = 0;
     activeRef.current = true;
 
     function overlayPending(records) {
@@ -286,12 +291,21 @@ export function usePatients() {
       if (cancelled || !loaded || loadingCloud || !localCacheReady.current || !journalReady.current || !isSupabaseConfigured || !onlineRef.current) return;
       if (!identity.therapistId || identity.therapistId === "local-therapist" || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
       loadingCloud = true;
-      const pendingAtRequest = new Set(pendingRef.current.keys());
-      const deletionVersion = deletionGeneration.current;
+      needsReconciliation = true;
+      pauseCloudSync();
+      const connectionVersion = connectionGeneration;
       try {
+        // A reconnect is not a signal to replay blindly. Finish the existing
+        // request first, then compare the durable outbox against a fresh read.
+        await waitForCloudIdle();
+        if (cancelled || !onlineRef.current || connectionVersion !== connectionGeneration) return;
+        const pendingAtRequest = new Set(pendingRef.current.keys());
+        const deletionVersion = deletionGeneration.current;
         const cloudPatients = await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin);
-        if (cancelled || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
-            deletionGeneration.current !== deletionVersion) return;
+        if (cancelled || !onlineRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+            deletionGeneration.current !== deletionVersion || connectionVersion !== connectionGeneration) return;
+        // The journal, not an old RAM queue, is authoritative after a reconnect.
+        clearCloudQueue();
         const cloudById = new Map(cloudPatients.map(p => [trimId(p.idNumber), p]));
         const retry = [];
         const conflicts = [];
@@ -322,6 +336,7 @@ export function usePatients() {
         }
 
         const protectedIds = new Set([...pendingAtRequest, ...pendingRef.current.keys()]);
+        let reconciliationSaved;
         setPatients(prev => {
           const visible = filterPatientsByIdentity(prev, identity.therapistId, identity.isAdmin);
           const merged = mergePatients(visible, cloudPatients);
@@ -332,13 +347,19 @@ export function usePatients() {
             else byId.delete(id);
           }
           const safe = overlayPending(Array.from(byId.values()));
-          const saved = persistPatients(safe);
-          sendAfterSave(retry, saved);
+          reconciliationSaved = persistPatients(safe);
+          sendAfterSave(retry, reconciliationSaved);
           return safe;
         });
 
         if (conflicts.length) {
           setCloudSyncStatus(prev => ({ ...prev, ...Object.fromEntries(conflicts.map(id => [id, "error"])) }));
+        }
+        if (await reconciliationSaved && !cancelled && onlineRef.current &&
+            connectionGeneration === connectionVersion && deletionGeneration.current === deletionVersion &&
+            pendingStorageKey(getCurrentIdentity()) === journalKey) {
+          needsReconciliation = false;
+          resumeCloudSync();
         }
       } catch (error) {
         console.error("[patients] cloud load failed:", error);
@@ -348,14 +369,30 @@ export function usePatients() {
     }
 
     loadLocal().then(() => { if (!cancelled) loadFromCloudAndMerge(); });
-    const onOnline = () => { loadFromCloudAndMerge(); };
+    const onOnline = () => {
+      connectionGeneration++;
+      needsReconciliation = true;
+      loadFromCloudAndMerge();
+    };
+    const onOffline = () => {
+      connectionGeneration++;
+      needsReconciliation = true;
+      pauseCloudSync();
+    };
+    const retryTimer = setInterval(() => {
+      if (needsReconciliation && onlineRef.current) loadFromCloudAndMerge();
+    }, 15000);
     window.addEventListener("online", onOnline);
+    window.addEventListener("offline", onOffline);
     return () => {
       cancelled = true;
       activeRef.current = false;
+      clearInterval(retryTimer);
       window.removeEventListener("online", onOnline);
+      window.removeEventListener("offline", onOffline);
     };
-  }, [cloudQueueRef, identity, journalKey, onlineRef, persistPatients, refreshDailyBackup, sendAfterSave, setPatients]);
+  }, [clearCloudQueue, cloudQueueRef, identity, journalKey, onlineRef, pauseCloudSync,
+    persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, waitForCloudIdle]);
 
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
@@ -587,10 +624,11 @@ export function usePatients() {
     }
 
     if (oldIdNumber !== finalIdNumber) {
-      // The replacement record carries the local edits; do not replay the old ID.
-      invalidatePatient(oldIdNumber);
-      pendingRef.current.delete(oldIdNumber);
-      cloudQueueRef.current.delete(oldIdNumber);
+      // The old implementation deleted the original before the replacement
+      // was confirmed. Preserve both local and cloud data until an atomic,
+      // recoverable identifier migration has been implemented and tested.
+      alert("Changing a patient ID is temporarily unavailable. All existing data was preserved.");
+      return false;
     }
     const formFields = ["firstName", "lastName", "phone", "email", "street", "city",
       "zipCode", "gender", "status", "dob", "primaryCareDiscipline", "conditions"];
@@ -630,13 +668,6 @@ export function usePatients() {
     if (finalIdNumber) setSelectedPatientIdNumber(finalIdNumber);
     setEditingPatient(null);
 
-    if (oldIdNumber && newIdNumber && oldIdNumber !== newIdNumber) {
-      try {
-        await deletePatientFromSupabase(oldIdNumber);
-      } catch (e) {
-        console.error("[Supabase delete old id] failed:", e);
-      }
-    }
     return true;
   };
 
