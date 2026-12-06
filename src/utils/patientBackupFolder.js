@@ -34,3 +34,23 @@ export async function writeVerifiedBackupFile(directory, filename, envelope, isA
   if (await file.text() !== contents) throw new Error("Written backup failed read-back verification");
   guard();
 }
+
+// Recheck the actual file, not just access to the directory. An external
+// deletion or damaged archive must not be reported as a verified backup.
+export async function verifyExistingBackupFile(directory, filename, envelope, isAllowed = () => true) {
+  if (!isAllowed()) throw new Error("Backup session changed");
+  if (await directory.queryPermission({ mode: "readwrite" }) !== "granted") {
+    throw new Error("Backup folder permission is unavailable");
+  }
+  if (!isAllowed()) throw new Error("Backup session changed");
+  try {
+    const handle = await directory.getFileHandle(filename, { create: false });
+    const file = await handle.getFile();
+    const matches = await file.text() === JSON.stringify(envelope);
+    if (!isAllowed()) throw new Error("Backup session changed");
+    return matches;
+  } catch (error) {
+    if (error?.name === "NotFoundError" && isAllowed()) return false;
+    throw error;
+  }
+}
