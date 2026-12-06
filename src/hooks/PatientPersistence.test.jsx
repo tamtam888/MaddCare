@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
 import { supabase } from "../lib/supabase";
+import { deletePatientFromSupabase } from "../utils/patientCloudService.js";
 
 vi.mock("../medplumClient", () => ({ medplum: {} }));
 vi.mock("../lib/supabase", () => ({ supabase: { from: vi.fn() } }));
@@ -164,5 +165,75 @@ describe("cloud queue and service integration (mocked transport)", () => {
     expect(upsert).toHaveBeenCalledTimes(2);
     expect(upsert.mock.calls[1][0][0].data.firstName).toBe("Newer");
     expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+  });
+});
+
+describe("confirmed patient deletion (mocked transport)", () => {
+  it("requires a returned row for the exact requested ID", async () => {
+    const select = vi.fn().mockResolvedValue({ data: [{ id_number: syntheticPatient.idNumber }], error: null });
+    const ownerFilter = vi.fn().mockReturnValue({ select });
+    const idFilter = vi.fn().mockReturnValue({ eq: ownerFilter });
+    supabase.from.mockReset().mockReturnValue({ delete: vi.fn().mockReturnValue({ eq: idFilter }) });
+    await deletePatientFromSupabase(syntheticPatient.idNumber, "test-owner", false);
+    expect(idFilter).toHaveBeenCalledWith("id_number", syntheticPatient.idNumber);
+    expect(ownerFilter).toHaveBeenCalledWith("therapist_id", "test-owner");
+    expect(select).toHaveBeenCalledWith("id_number");
+    select.mockResolvedValueOnce({ data: [], error: null });
+    await expect(deletePatientFromSupabase(syntheticPatient.idNumber, "test-owner", false)).rejects.toThrow("not confirmed");
+  });
+});
+
+describe("serialized patient deletion (mocked transport)", () => {
+  let upsert;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    upsert = vi.fn().mockResolvedValue({ error: null });
+    supabase.from.mockReset().mockReturnValue({ upsert });
+  });
+
+  it("waits for a running upsert and discards queued edits only after successful deletion", async () => {
+    let resolveFirst;
+    upsert.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+    const { result } = renderHook(useSyncHarness);
+    act(() => result.current.enqueueCloudUpsert(syntheticPatient));
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    act(() => result.current.enqueueCloudUpsert({ ...syntheticPatient, firstName: "Later" }));
+    const deletion = vi.fn(async () => {});
+    let operation;
+    act(() => { operation = result.current.runPatientDeletion(syntheticPatient.idNumber, deletion); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(deletion).not.toHaveBeenCalled();
+    await act(async () => { resolveFirst({ error: null }); await operation; });
+    expect(deletion).toHaveBeenCalledTimes(1);
+    expect(result.current.cloudQueueRef.current.has(syntheticPatient.idNumber)).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it("preserves queued edits when deletion fails", async () => {
+    const { result } = renderHook(useSyncHarness);
+    act(() => result.current.enqueueCloudUpsert(syntheticPatient));
+    await act(async () => {
+      await expect(result.current.runPatientDeletion(syntheticPatient.idNumber, async () => {
+        throw new Error("Synthetic deletion failure");
+      })).rejects.toThrow("Synthetic deletion failure");
+    });
+    expect(result.current.cloudQueueRef.current.has(syntheticPatient.idNumber)).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(900); });
+    expect(upsert).toHaveBeenCalledTimes(1);
+    expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
+  });
+
+  it("prevents duplicate delete requests for the same patient", async () => {
+    const { result } = renderHook(useSyncHarness);
+    let finish;
+    const deletion = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+    let first;
+    act(() => { first = result.current.runPatientDeletion(syntheticPatient.idNumber, deletion); });
+    await act(async () => {
+      expect(await result.current.runPatientDeletion(syntheticPatient.idNumber, deletion)).toBe(false);
+    });
+    expect(deletion).toHaveBeenCalledTimes(1);
+    await act(async () => { finish(); await first; });
   });
 });

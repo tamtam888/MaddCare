@@ -612,3 +612,30 @@ describe("history edit isolation and stale care plan imports", () => {
     expect(patch).not.toHaveBeenCalled();
   });
 });
+
+describe("patient deletion reliability", () => {
+  it("keeps the latest local edit and its pending journal when cloud deletion fails", async () => {
+    const { result } = await renderReadyPatients();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    deletePatientFromSupabase.mockRejectedValueOnce(new Error("Synthetic deletion failure"));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0109" });
+      await result.current.handleDeletePatient(alpha.idNumber);
+    });
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0109");
+    expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([
+      expect.objectContaining({ patient: expect.objectContaining({ idNumber: alpha.idNumber, phone: "555-0109" }) }),
+    ]);
+  });
+
+  it("ignores a cloud snapshot requested before a completed deletion", async () => {
+    const { result } = await renderReadyPatients();
+    const pending = deferred();
+    loadPatientsFromSupabase.mockImplementationOnce(() => pending.promise);
+    act(() => window.dispatchEvent(new Event("online")));
+    expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(2);
+    await act(async () => { await result.current.handleDeletePatient(alpha.idNumber); });
+    await act(async () => { pending.resolve([alpha, beta]); });
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+  });
+});

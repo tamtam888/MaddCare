@@ -9,16 +9,27 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
   const onlineRef = useRef(typeof navigator !== "undefined" ? navigator.onLine : true);
   const timer = useRef(null);
   const running = useRef(false);
+  const batchSettled = useRef(Promise.resolve());
+  const deleting = useRef(new Set());
 
   const schedule = useCallback(function scheduleFlush() {
     clearTimeout(timer.current);
     timer.current = setTimeout(async () => {
       if (!onlineRef.current || running.current || !cloudQueueRef.current.size) return;
+      const batch = Array.from(cloudQueueRef.current.values()).filter(
+        patient => !deleting.current.has(trimId(patient.idNumber))
+      );
+      if (!batch.length) return;
       running.current = true;
-      const batch = Array.from(cloudQueueRef.current.values());
-      const sentRevisions = new Map(revisions.current);
-      cloudQueueRef.current.clear();
-      revisions.current.clear();
+      let resolveBatch;
+      batchSettled.current = new Promise(resolve => { resolveBatch = resolve; });
+      const sentRevisions = new Map();
+      for (const patient of batch) {
+        const id = trimId(patient.idNumber);
+        sentRevisions.set(id, revisions.current.get(id));
+        cloudQueueRef.current.delete(id);
+        revisions.current.delete(id);
+      }
 
       try {
         await upsertPatientBatch(batch);
@@ -30,7 +41,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
           const next = { ...prev };
           for (const p of batch) {
             const id = trimId(p.idNumber);
-            if (!cloudQueueRef.current.has(id)) next[id] = "ok";
+            if (!deleting.current.has(id) && !cloudQueueRef.current.has(id)) next[id] = "ok";
           }
           return next;
         });
@@ -45,12 +56,16 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
         console.error("[patients] cloud sync failed", error);
         setCloudSyncStatus(prev => {
           const next = { ...prev };
-          for (const p of batch) next[trimId(p.idNumber)] = "error";
+          for (const p of batch) {
+            const id = trimId(p.idNumber);
+            if (!deleting.current.has(id)) next[id] = "error";
+          }
           return next;
         });
         return;
       } finally {
         running.current = false;
+        resolveBatch();
       }
       if (cloudQueueRef.current.size) scheduleFlush();
     }, 900);
@@ -65,6 +80,24 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
     schedule();
   }, [schedule, setCloudSyncStatus]);
 
+  // Pause this record before waiting for an already-started batch. Other
+  // records can continue syncing. Never discard queued changes on failure.
+  const runPatientDeletion = useCallback(async (id, operation) => {
+    if (!id || deleting.current.has(id)) return false;
+    deleting.current.add(id);
+    try {
+      await batchSettled.current;
+      if (!onlineRef.current) throw new Error("Deletion requires an online connection");
+      await operation();
+      cloudQueueRef.current.delete(id);
+      revisions.current.delete(id);
+      return true;
+    } finally {
+      deleting.current.delete(id);
+      if (cloudQueueRef.current.size) schedule();
+    }
+  }, [schedule]);
+
   useEffect(() => {
     const onOnline = () => { onlineRef.current = true; schedule(); };
     const onOffline = () => { onlineRef.current = false; };
@@ -77,5 +110,5 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged) {
     };
   }, [schedule]);
 
-  return { cloudQueueRef, onlineRef, enqueueCloudUpsert };
+  return { cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion };
 }

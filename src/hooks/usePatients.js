@@ -72,6 +72,8 @@ export function usePatients() {
   const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
 
   const cachedPatientsRef = useRef([]);
+  const deletingPatientIds = useRef(new Set());
+  const deletionGeneration = useRef(0);
   const medplumSyncInFlight = useRef(new Set());
   const patientEpochs = useRef(new Map());
   const localCacheReady = useRef(false);
@@ -183,7 +185,7 @@ export function usePatients() {
     if (changed) await persistPatients(getPatients());
   }, [getPatients, journalKey, persistPatients]);
 
-  const { cloudQueueRef, onlineRef, enqueueCloudUpsert } = usePatientCloudSync(setCloudSyncStatus, acknowledge);
+  const { cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion } = usePatientCloudSync(setCloudSyncStatus, acknowledge);
 
   const sendAfterSave = useCallback((entries, saved) => {
     saved.then(success => {
@@ -285,9 +287,11 @@ export function usePatients() {
       if (!identity.therapistId || identity.therapistId === "local-therapist" || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
       loadingCloud = true;
       const pendingAtRequest = new Set(pendingRef.current.keys());
+      const deletionVersion = deletionGeneration.current;
       try {
         const cloudPatients = await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin);
-        if (cancelled || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+        if (cancelled || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+            deletionGeneration.current !== deletionVersion) return;
         const cloudById = new Map(cloudPatients.map(p => [trimId(p.idNumber), p]));
         const retry = [];
         const conflicts = [];
@@ -358,6 +362,11 @@ export function usePatients() {
     : "";
 
   const updatePatientsWithSave = (updater, syncIds = []) => {
+    if (syncIds.some(id => deletingPatientIds.current.has(trimId(id)))) {
+      alert("A patient deletion is in progress. Wait for its result before editing.");
+      return Promise.resolve(false);
+    }
+    let committed;
     setPatients((prev) => {
       const updated = typeof updater === "function" ? updater(prev) : updater;
       const safe = Array.isArray(updated) ? updated.map(normalizePatientPreserve) : [];
@@ -376,10 +385,11 @@ export function usePatients() {
           ...status, ...Object.fromEntries(entries.map(e => [trimId(e.patient.idNumber), "pending"])),
         }));
       }
-      const saved = persistPatients(safe);
-      sendAfterSave(entries, saved);
+      committed = persistPatients(safe);
+      sendAfterSave(entries, committed);
       return safe;
     });
+    return committed;
   };
 
   const patientIdExists = (idNumber) => [...getPatients(), ...cachedPatientsRef.current].some((p) => trimId(p.idNumber) === trimId(idNumber));
@@ -552,6 +562,10 @@ export function usePatients() {
     const oldIdNumber =
       trimId(updatedPatient._originalIdNumber) || trimId(editingPatient?.idNumber) || requestedId;
     const current = findPatientById(oldIdNumber);
+    if (deletingPatientIds.current.has(oldIdNumber)) {
+      alert("A patient deletion is in progress. Wait for its result before editing.");
+      return false;
+    }
     if (!oldIdNumber || !current) {
       alert("The patient no longer exists in the current list.");
       return false;
@@ -674,54 +688,60 @@ export function usePatients() {
 
   const handleDeletePatient = async (idNumber) => {
     const id = trimId(idNumber);
-    if (!id) return;
+    if (!id || !findPatientById(id) || deletingPatientIds.current.has(id)) return;
 
     const { therapistId, isAdmin } = getCurrentIdentity();
-
-    // Non-admin: block deletion of patients owned by a different therapist.
-    if (!isAdmin) {
-      const target = findPatientById(id);
-      if (target) {
-        const owner = (target?.therapistId || "").trim();
-        if (owner && owner !== therapistId) {
-          console.warn(`[patients] delete blocked — patient "${id}" belongs to "${owner}", current user is "${therapistId}"`);
-          return;
-        }
-      }
+    const target = findPatientById(id);
+    if (!isAdmin && target?.therapistId && target.therapistId !== therapistId) {
+      console.warn("[patients] deletion blocked by ownership check");
+      return;
     }
 
-    // Do not allow a pending create/update to recreate a deleted record.
-    // A server-confirmed deletion must occur before removing the visible copy.
     if (!isSupabaseConfigured || !onlineRef.current) {
       console.warn("[patients] deletion requires an online cloud confirmation");
       alert("Unable to delete while offline. Reconnect and try again.");
       return;
     }
-
-    cloudQueueRef.current.delete(id);
-    setCloudSyncStatus((prev) => ({ ...prev, [id]: "pending" }));
-
-    try {
-      await deletePatientFromSupabase(id, therapistId, isAdmin);
-    } catch (error) {
-      console.error("[patients] cloud deletion failed:", error);
-      setCloudSyncStatus((prev) => ({ ...prev, [id]: "error" }));
-      alert("The patient was not deleted from the cloud. Please retry.");
+    if (!localCacheReady.current || !journalReady.current ||
+        pendingStorageKey(getCurrentIdentity()) !== journalKey) {
+      alert("Local recovery data is unavailable. Deletion was not attempted.");
       return;
     }
 
-    invalidatePatient(id);
-    pendingRef.current.delete(id);
-    updatePatientsWithSave((prev) => prev.filter((p) => trimId(p.idNumber) !== id));
-    setCloudSyncStatus((prev) => {
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
-
-    // Preserve any selection or editing session started while deletion was pending.
-    setSelectedPatientIdNumber((current) => trimId(current) === id ? null : current);
-    setEditingPatient((current) => current && trimId(current.idNumber) === id ? null : current);
+    deletingPatientIds.current.add(id);
+    setCloudSyncStatus(prev => ({ ...prev, [id]: "pending" }));
+    let cloudDeleted = false;
+    try {
+      await runPatientDeletion(id, async () => {
+        if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) {
+          throw new Error("Patient session changed");
+        }
+        await deletePatientFromSupabase(id, therapistId, isAdmin);
+        cloudDeleted = true;
+        deletionGeneration.current += 1;
+        invalidatePatient(id);
+        pendingRef.current.delete(id);
+        conflictedIds.current.delete(id);
+        const saved = await updatePatientsWithSave(prev => prev.filter(p => trimId(p.idNumber) !== id));
+        if (!saved) {
+          // The server deletion already succeeded. Do not retry an old upsert.
+          alert("Cloud deletion completed, but local storage could not be verified. Do not close the app until recovery is checked.");
+        }
+        setCloudSyncStatus(prev => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setSelectedPatientIdNumber(current => trimId(current) === id ? null : current);
+        setEditingPatient(current => current && trimId(current.idNumber) === id ? null : current);
+      });
+    } catch (error) {
+      console.error("[patients] cloud deletion failed:", error);
+      setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
+      if (!cloudDeleted) alert("The patient was not deleted from the cloud. The local record was retained.");
+    } finally {
+      deletingPatientIds.current.delete(id);
+    }
   };
 
   const handleExportPatients = () => {

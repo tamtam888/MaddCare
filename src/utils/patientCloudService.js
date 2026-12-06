@@ -57,8 +57,11 @@ async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
     query = query.eq("therapist_id", therapistId);
   }
 
-  const { error } = await query;
+  const { data, error } = await query.select("id_number");
   if (error) throw error;
+  if (!Array.isArray(data) || data.length !== 1 || trimId(data[0]?.id_number) !== id) {
+    throw new Error("Cloud deletion was not confirmed for the requested patient");
+  }
 }
 
 
