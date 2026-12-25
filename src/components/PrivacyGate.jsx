@@ -8,15 +8,15 @@ const content = {
   en: {
     title: "Privacy & Confidentiality Notice",
     introLines: [
-      "This pilot environment is intended for authorized therapists only.",
-      "During the pilot, therapists may enter accurate patient information when needed for the approved workflow, including patient records, appointments, treatment workflows, consent documentation, and progress tracking.",
+      "This isolated demo is for fictional test records only.",
+      "Do not enter real patient information. No cloud synchronization, external AI, camera or microphone is available here.",
     ],
     confirmIntro: "By continuing, I confirm that:",
     points: [
       "I will keep all patient, personal, clinical, photo, and video information confidential.",
       "I will not share login details or screenshots containing sensitive information.",
-      "I will use this system only for the approved pilot workflow.",
-      "I understand that accurate patient details may be entered where needed for patient management and treatment workflow.",
+      "I will use this demo only for testing.",
+      "I will use fictional data only.",
       "I understand that photo or video documentation may be used only when the patient has provided the required consent.",
       "I understand that AI-assisted summaries and reports are drafts and must be reviewed by the therapist before use.",
       "I will not include patient names, ID numbers, phone numbers, addresses, or other identifying details in AI-assisted summaries, AI-generated reports, or prompts sent to AI.",
@@ -29,15 +29,15 @@ const content = {
   he: {
     title: "הצהרת פרטיות וסודיות",
     introLines: [
-      "סביבת הפיילוט מיועדת למטפלים מורשים בלבד.",
-      "במסגרת הפיילוט ניתן להזין פרטים מדויקים של מטופלים כאשר הדבר נדרש לתהליך העבודה המאושר, כולל רשומות מטופלים, תורים, תהליך טיפול, תיעוד הסכמות ומעקב התקדמות.",
+      "סביבת דמו מבודדת זו מיועדת לנתוני בדיקה פיקטיביים בלבד.",
+      "אין להזין מידע רפואי אמיתי. סנכרון לענן, AI חיצוני, מצלמה ומיקרופון אינם זמינים כאן.",
     ],
     confirmIntro: "בהמשך השימוש אני מאשר/ת כי:",
     points: [
       "אשמור על סודיות כל מידע אישי, רפואי, קליני, מצולם או מצולם בווידאו.",
       "לא אשתף פרטי התחברות או צילומי מסך הכוללים מידע רגיש.",
-      "אשתמש במערכת רק במסגרת הפיילוט שאושר.",
-      "אני מבין/ה שניתן להזין פרטי מטופל מדויקים כאשר הדבר נדרש לניהול המטופל ולתהליך הטיפול.",
+      "אשתמש בדמו לצורכי בדיקה בלבד.",
+      "אשתמש בנתוני בדיקה פיקטיביים בלבד.",
       "אני מבין/ה שתיעוד בצילום או בווידאו ייעשה רק כאשר קיים אישור מתאים מהמטופל.",
       "אני מבין/ה שסיכומים ודוחות בעזרת AI הם טיוטאות ויש לבדוק ולאשר אותם לפני שימוש.",
       "לא אכלול שמות מטופלים, מספרי זהות, טלפונים, כתובות או פרטים מזהים אחרים בסיכומים, דוחות או פרומפטים שבהם מעורב AI.",

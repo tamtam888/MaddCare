@@ -1,0 +1,32 @@
+name: Isolated demo verification
+on:
+  push:
+    branches: [demo/pilot-mobile-local-20261225]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run lint -- --max-warnings 0
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Verify isolated browser workflow
+        run: |
+          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/demo-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          npx playwright test tests/demo-offline.spec.js --project=chromium --reporter=line --retries=0

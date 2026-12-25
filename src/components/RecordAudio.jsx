@@ -20,28 +20,7 @@ function pickMimeType() {
  * then trigger a new deploy (Redeploy) to rebuild the bundle.
  */
 function getAiServerUrl() {
-  const envUrl = import.meta.env.VITE_AI_SERVER_URL;
-
-  // Log everything needed to diagnose deployment issues
-  console.log("[AI] VITE_AI_SERVER_URL:", envUrl ?? "(not set — was it present at Vercel build time?)");
-  console.log("[AI] Build mode — PROD:", import.meta.env.PROD, "| DEV:", import.meta.env.DEV);
-
-  if (envUrl && String(envUrl).trim()) {
-    const url = String(envUrl).trim().replace(/\/$/, "");
-    console.log("[AI] Using AI server:", url);
-    return url;
-  }
-
-  if (import.meta.env.DEV) {
-    console.log("[AI] Dev mode — falling back to http://localhost:3001");
-    return "http://localhost:3001";
-  }
-
-  console.warn(
-    "[AI] VITE_AI_SERVER_URL is not set in this build.",
-    "Set it in Vercel environment variables and redeploy to enable AI features."
-  );
-  return null;
+  return null; // No external AI in the local demo.
 }
 
 /** Simple local formatter used only when the AI server is truly unavailable. */
@@ -134,7 +113,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   const improveAbortRef = useRef(null);
 
   const canUseSpeechRecognition =
-    typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
+    false; // Browser speech is disabled in the isolated offline demo.
 
   const patientKey = useMemo(() => {
     if (!selectedPatient) return null;
@@ -179,6 +158,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   };
 
   const handleStartRecording = async () => {
+    // Microphone permission is also disabled by the demo deployment headers.
     if (!selectedPatient || isRecording) return;
 
     stopDictationIfRunning();
@@ -444,7 +424,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           type="button"
           className={`record-btn record-btn-main ${isRecording ? "record-btn-active" : ""}`}
           onClick={isRecording ? handleStopRecording : handleStartRecording}
-          disabled={isSaving || !selectedPatient || isImproving || Boolean(reviewDraft)}
+          disabled
         >
           {isRecording ? "Stop audio recording" : "Start audio recording"}
         </button>

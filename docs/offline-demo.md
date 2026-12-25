@@ -1,0 +1,3 @@
+# Isolated offline mobile demo
+This branch is a separate preview only. Never merge or promote it to production.
+The login is intentionally a local demo entry, not authentication. The build does not expose VITE_* configuration and the browser blocks outbound connections. Vercel preview host allowlist and production build rejection are additional isolation checks. Microphone, camera, cloud, and external AI are disabled. The source note/local formatting workflow and synthetic patient records can be tested. Do not enter real data or import real backups. Local edits stay on that browser origin. No changes to the live system or database. No claim of clinical security or compliance.
