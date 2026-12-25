@@ -296,3 +296,31 @@ test("phone and tablet calendar keep selected appointment day and cleared time e
     await expect(start).toHaveCount(0);
   }
 });
+
+test("privacy consent checkbox follows language direction on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(baseURL);
+  const checkbox = page.getByRole("checkbox");
+  const labelText = page.locator(".privacy-gate-checkbox-text");
+
+  for (const language of ["English", "עברית", "English"]) {
+    const rtl = language === "עברית";
+    await page.getByRole("button", { name: language, exact: true }).click();
+    await expect(page.locator(".privacy-gate-page")).toHaveAttribute("dir", rtl ? "rtl" : "ltr");
+    await expect(checkbox).toBeVisible();
+    const box = await checkbox.boundingBox();
+    const text = await labelText.boundingBox();
+    expect(box).not.toBeNull();
+    expect(text).not.toBeNull();
+    if (rtl) {
+      expect(box.x).toBeGreaterThanOrEqual(text.x + text.width);
+    } else {
+      expect(box.x + box.width).toBeLessThanOrEqual(text.x);
+    }
+  }
+
+  const proceed = page.getByRole("button", { name: "Continue to Login" });
+  await expect(proceed).toBeDisabled();
+  await checkbox.check();
+  await expect(proceed).toBeEnabled();
+});
