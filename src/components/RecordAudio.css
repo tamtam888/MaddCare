@@ -147,3 +147,23 @@
   margin: 0.25rem 0 0.1rem;
   line-height: 1.4;
 }
+
+.record-draft-review {
+  margin-top: 1rem;
+  padding-top: 1rem;
+  border-top: 1px solid #d1d5db;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.record-draft-review p { margin: 0; font-size: .9rem; color: #374151; }
+.record-review-check { display: flex; align-items: center; gap: 8px; min-height: 44px; font-size: .9rem; }
+.record-review-check input { width: 20px; height: 20px; flex-shrink: 0; }
+.record-draft-review > button { align-self: start; }
+@media (max-width: 768px) {
+  .record-audio-container { padding: .75rem; min-width: 0; }
+  .transcription-block { padding: .6rem; }
+  .transcription-textarea { font-size: 16px; }
+  .record-btn, .record-footer-btn { min-height: 44px; white-space: normal; }
+  .record-footer-buttons > button { flex: 1 1 120px; }
+}
