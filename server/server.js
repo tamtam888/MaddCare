@@ -6,8 +6,8 @@ dotenv.config();
 
 // ── Global safety net ─────────────────────────────────────────────────────────
 // Prevents the process from crashing on unhandled async errors.
-process.on("unhandledRejection", (reason) => {
-  console.error("[server] Unhandled rejection:", reason);
+process.on("unhandledRejection", () => {
+  console.error("[server] Unhandled rejection");
 });
 
 // ── App setup ─────────────────────────────────────────────────────────────────
@@ -18,6 +18,10 @@ const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
 app.use(cors({ origin: allowedOrigin }));
 
 app.use(express.json({ limit: "1mb" }));
+app.use("/api/ai", (_req, res, next) => {
+  res.setHeader("Cache-Control", "no-store");
+  next();
+});
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function requireApiKey(res) {
@@ -71,9 +75,9 @@ async function callOpenAI({ apiKey, payload, timeoutMs = 20_000 }) {
   }
 
   if (!response.ok) {
-    const errText = await response.text().catch(() => "");
-    console.error(`[server] OpenAI API error ${response.status}:`, errText.slice(0, 300));
-    throw new Error(`OpenAI returned ${response.status}${errText ? `: ${errText.slice(0, 200)}` : ""}`);
+    // Error bodies can echo input; keep only the upstream status in logs.
+    console.error(`[server] OpenAI API error ${response.status}`);
+    throw new Error(`OpenAI returned ${response.status}`);
   }
 
   const json = await response.json();
@@ -254,8 +258,8 @@ app.post("/api/ai/treatment-report", async (req, res) => {
     });
 
     return res.json({ kpi, reportText: reportText || "Not specified." });
-  } catch (err) {
-    console.error("[server] /api/ai/treatment-report error:", err?.message || err);
+  } catch {
+    console.error("[server] /api/ai/treatment-report failed");
     return res.status(500).json({ error: "Failed to generate report. Please try again." });
   }
 });
@@ -337,8 +341,8 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     const improved = await callOpenAI({ apiKey, payload });
 
     return res.json({ text: improved });
-  } catch (err) {
-    console.error("[server] /api/ai/improve-visit error:", err?.message || err);
+  } catch {
+    console.error("[server] /api/ai/improve-visit failed");
     return res.status(500).json({ error: "Failed to improve text. Please try again." });
   }
 });

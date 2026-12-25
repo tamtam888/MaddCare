@@ -19,7 +19,7 @@ function digitsOnly(value) {
 }
 
 export default function LoginPage() {
-  const { t, lang, setLang } = useLanguage();
+  const { t, lang, dir, setLang } = useLanguage();
 
   const [fullName, setFullName] = useState("");
   const [idNumber, setIdNumber] = useState("");
@@ -39,7 +39,7 @@ export default function LoginPage() {
     const password = normalize(idNumber);
 
     if (!username || !password) {
-      setError("Please enter your username and password.");
+      setError("loginMissingCredentials");
       return;
     }
 
@@ -51,12 +51,12 @@ export default function LoginPage() {
       const match = await verifyTherapistCredentials(username, password);
 
       if (!match) {
-        setError("Username or password is incorrect.");
+        setError("loginInvalidCredentials");
         return;
       }
 
       if (match?.active === false) {
-        setError("This account is currently inactive. Please contact the admin.");
+        setError("loginInactiveAccount");
         return;
       }
 
@@ -72,20 +72,21 @@ export default function LoginPage() {
       window.location.replace("/dashboard");
     } catch (err) {
       if (import.meta.env.DEV) console.error("Login failed:", err);
-      setError("Login failed. Please try again.");
+      setError("loginFailed");
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="login-page">
+    <div className="login-page" dir={dir}>
       <div className="login-card">
         <div className="login-lang-toggle">
           <button
             type="button"
             className={`login-lang-btn${lang === 'en' ? ' active' : ''}`}
             onClick={() => setLang('en')}
+            aria-pressed={lang === 'en'}
           >
             English
           </button>
@@ -94,6 +95,7 @@ export default function LoginPage() {
             type="button"
             className={`login-lang-btn${lang === 'he' ? ' active' : ''}`}
             onClick={() => setLang('he')}
+            aria-pressed={lang === 'he'}
           >
             עברית
           </button>
@@ -141,14 +143,15 @@ export default function LoginPage() {
                 type="button"
                 className="login-password-toggle"
                 onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-label={t(showPassword ? "loginHidePassword" : "loginShowPassword")}
+                aria-controls="login_id_number"
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
           </div>
 
-          {error ? <div className="login-error">{error}</div> : null}
+          {error ? <div className="login-error" role="alert">{t(error)}</div> : null}
 
           <button type="submit" className="login-submit" disabled={!canSubmit}>
             {submitting ? t('signingIn') : t('signIn')}

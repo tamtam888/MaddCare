@@ -347,6 +347,12 @@ export const translations = {
     // LoginPage
     loginUsername: 'Username',
     loginPassword: 'Password',
+    loginMissingCredentials: 'Please enter your username and password.',
+    loginInvalidCredentials: 'Username or password is incorrect.',
+    loginInactiveAccount: 'This account is currently inactive. Please contact the admin.',
+    loginFailed: 'Login failed. Please try again.',
+    loginShowPassword: 'Show password',
+    loginHidePassword: 'Hide password',
 
     // MediaPage
     intakeAssessment: 'Intake Assessment',
@@ -850,6 +856,12 @@ export const translations = {
     // LoginPage
     loginUsername: 'שם משתמש',
     loginPassword: 'סיסמה',
+    loginMissingCredentials: 'יש להזין שם משתמש וסיסמה.',
+    loginInvalidCredentials: 'שם המשתמש או הסיסמה אינם נכונים.',
+    loginInactiveAccount: 'החשבון אינו פעיל כרגע. יש לפנות למנהל המערכת.',
+    loginFailed: 'ההתחברות נכשלה. יש לנסות שוב.',
+    loginShowPassword: 'הצגת סיסמה',
+    loginHidePassword: 'הסתרת סיסמה',
 
     // MediaPage
     intakeAssessment: 'הערכת קבלה',

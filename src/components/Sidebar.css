@@ -32,7 +32,6 @@ html[dir="rtl"] .app-sidebar {
 }
 
 html[dir="rtl"] .sidebar-brand {
-  flex-direction: row-reverse;
   text-align: right;
 }
 
@@ -49,11 +48,6 @@ html[dir="rtl"] .sidebar-brand {
   overflow: hidden;
   flex-shrink: 0;
   margin-inline-end: 1rem;
-}
-
-html[dir="rtl"] .sidebar-brand-logo {
-  margin-inline-end: 0;
-  margin-inline-start: 1rem;
 }
 
 .sidebar-brand-logo img {
@@ -224,18 +218,12 @@ html[dir="rtl"] .sidebar-user {
 }
 
 html[dir="rtl"] .app-sidebar .sidebar-logout {
-  flex-direction: row-reverse !important;
   direction: rtl;
   justify-content: flex-start;
   text-align: right;
 }
 
-html[dir="rtl"] .app-sidebar .sidebar-logout-icon {
-  order: 1;
-}
-
 html[dir="rtl"] .app-sidebar .sidebar-logout-label {
-  order: 2;
   flex: 1;
   text-align: right;
 }

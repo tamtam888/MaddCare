@@ -324,3 +324,51 @@ test("privacy consent checkbox follows language direction on a phone", async ({ 
   await checkbox.check();
   await expect(proceed).toBeEnabled();
 });
+
+test("mobile login stays within viewport and localizes errors and password controls", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto(baseURL);
+  await page.getByRole("button", { name: "עברית", exact: true }).click();
+  await page.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "המשך למסך התחברות" }).click();
+  await expect(page.locator(".login-page")).toHaveAttribute("dir", "rtl");
+  const password = page.locator("#login_id_number");
+  await expect(password).toHaveAttribute("type", "password");
+  const toggle = page.getByRole("button", { name: "הצגת סיסמה" });
+  await expect(toggle).toBeVisible();
+  const touch = await toggle.boundingBox();
+  expect(touch.width).toBeGreaterThanOrEqual(44);
+  expect(touch.height).toBeGreaterThanOrEqual(44);
+  await toggle.click();
+  await expect(password).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "הסתרת סיסמה" }).click();
+  await page.locator("#login_full_name").fill("synthetic-nonexistent");
+  await password.fill("synthetic-invalid");
+  await page.getByRole("button", { name: "כניסה", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("שם המשתמש או הסיסמה אינם נכונים.");
+  await page.getByRole("button", { name: "English", exact: true }).click();
+  await expect(page.locator(".login-page")).toHaveAttribute("dir", "ltr");
+  await expect(page.getByRole("alert")).toHaveText("Username or password is incorrect.");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+test("sign out clears display identity and blocks protected routes", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("synthetic-login-seeded")) return;
+    sessionStorage.setItem("synthetic-login-seeded", "1");
+    localStorage.setItem("mc_logged_in", "1");
+    localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+    localStorage.setItem("mc_therapistId", "synthetic-owner");
+    localStorage.setItem("mc_role", "therapist");
+    localStorage.setItem("mc_therapistName", "Synthetic therapist");
+    localStorage.setItem("mc_ui_lang", "en");
+  });
+  await page.goto(baseURL + "/dashboard");
+  await expect(page.locator(".sidebar-user-name")).toHaveText("Synthetic therapist");
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await page.evaluate(() => localStorage.getItem("mc_therapistName"))).toBeNull();
+  await page.goto(baseURL + "/patients");
+  await expect(page).toHaveURL(/\/login$/);
+  await expect(page.locator("#login_full_name")).toBeVisible();
+});

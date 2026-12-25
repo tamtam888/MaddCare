@@ -369,8 +369,6 @@ export async function verifyTherapistCredentials(username, password) {
       const { data: rows, error: e1 } = await supabase
         .rpc("verify_therapist_login", { p_username: uName, p_password: pwd });
 
-      console.log('[auth] checking username:', uName);
-      console.log('[auth] Supabase found user:', rows?.length ? 'yes' : 'no');
       if (!e1) {
         const match = rows?.[0] ?? null;
         if (match) return fromSupabaseRow(match);
@@ -378,7 +376,7 @@ export async function verifyTherapistCredentials(username, password) {
         return null;
       }
       // e1 truthy = Supabase infrastructure error — fall through to IDB
-      console.warn('[auth] Supabase error, falling back to IDB:', e1.message);
+      if (import.meta.env.DEV) console.warn('[auth] Cloud login unavailable; attempting offline fallback.');
     } catch {
       // Network error — fall through to local IDB cache
     }
@@ -394,29 +392,4 @@ export async function verifyTherapistCredentials(username, password) {
   });
 
   return match || null;
-}
-
-/**
- * Ensures the hardcoded admin account exists in Supabase.
- * Called on LoginPage mount so no manual SQL is required.
- * Always overwrites password so the pilot credential is deterministic.
- */
-export async function bootstrapAdminIfNeeded() {
-  if (!isSupabaseConfigured) return;
-  try {
-    const { error } = await supabase.from(TABLE).upsert(
-      {
-        username: 'admin',
-        password: '15951595',
-        role: 'admin',
-        active: true,
-        full_name: 'System Admin',
-        national_id: '000000000',
-      },
-      { onConflict: 'national_id' }
-    );
-    if (error) console.warn('[bootstrap] admin upsert skipped:', error.message);
-  } catch {
-    // Non-blocking -- do not prevent login page from rendering
-  }
 }

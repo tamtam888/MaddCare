@@ -41,6 +41,10 @@ function Sidebar() {
   const handleSignOut = () => {
     try {
       localStorage.removeItem("mc_logged_in");
+      // Clear display identity without deleting clinical records or pending edits.
+      for (const key of ["mc_therapistName", "mc_display_name", "mc_user_full_name", "mc_user_name", "mc_full_name"]) {
+        localStorage.removeItem(key);
+      }
     } catch { /* Optional operation failed; retain existing fallback. */ }
     setRole("therapist");
     setTherapistId("local-therapist");
