@@ -124,7 +124,7 @@ test("patient workflow keeps edits, history and care plans isolated across route
   await page.getByRole("button", { name: "Start Treatment", exact: true }).click();
   await expect(page).toHaveURL(/\/treatment\?patientId=synthetic-a$/);
   await page.getByPlaceholder("Type or edit the session transcription here.").fill("Synthetic treatment for Alpha");
-  await page.getByRole("button", { name: "Save transcription", exact: true }).click();
+  await page.getByRole("button", { name: "Save visit note", exact: true }).click();
   await expect(page).toHaveURL(/\/patients\/synthetic-a$/);
   await history.locator(".pd-header-btn").click();
   await expect(history.getByText("Synthetic treatment for Alpha", { exact: true })).toBeVisible();
@@ -268,4 +268,31 @@ test("encrypted archive restores missing data and preserves a newer unsynced edi
     expect.objectContaining({ recoveryOnly: true, patient: expect.objectContaining({ idNumber: "synthetic-b" }) }),
   ]));
   expect(errors).toEqual([]);
+});
+
+
+test("phone and tablet calendar keep selected appointment day and cleared time empty", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem("mc_logged_in", "1");
+    localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+    localStorage.setItem("mc_therapistId", "synthetic-owner");
+    localStorage.setItem("mc_role", "therapist");
+    localStorage.setItem("mc_ui_lang", "en");
+    localStorage.setItem("patients", JSON.stringify([]));
+  });
+  for (const viewport of [{ width: 390, height: 844 }, { width: 768, height: 1024 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto(baseURL + "/data/appointment");
+    await expect(page.locator(".fc-timeGridDay-view")).toBeVisible();
+    const date = page.getByLabel("Choose date", { exact: true });
+    await date.fill("2027-01-12");
+    await expect(date).toHaveValue("2027-01-12");
+    await page.getByRole("button", { name: /add appointment/i }).click();
+    const start = page.locator("#mc-appointment-start");
+    await expect(start).toHaveValue("2027-01-12T09:00");
+    await start.fill("");
+    await expect(start).toHaveValue("");
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(start).toHaveCount(0);
+  }
 });
