@@ -16,7 +16,7 @@ describe("visit draft review", () => {
   it("keeps the source, blocks unapproved drafts, and requires approval again after edits", async () => {
     vi.stubEnv("VITE_AI_SERVER_URL", "https://example.invalid");
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ text: "Synthetic draft." }) }));
-    const save = vi.fn();
+    const save = vi.fn().mockResolvedValue(true);
     render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={save} />);
     const source = screen.getByLabelText("visitSourceText");
     fireEvent.change(source, { target: { value: "Synthetic original." } });
@@ -46,4 +46,21 @@ describe("visit draft review", () => {
     expect(source.value).toBe("Original synthetic note.");
     expect(screen.queryByLabelText("visitAiDraft")).toBeNull();
   });
+});
+
+it("keeps the note and retries the same record id when local storage fails", async () => {
+  const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={save} />);
+  const source = screen.getByLabelText("visitSourceText");
+  fireEvent.change(source, { target: { value: "Synthetic local note." } });
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await screen.findByText("visitSaveFailed");
+  expect(source.value).toBe("Synthetic local note.");
+  expect(screen.getByRole("button", { name: "clear", exact: true }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await screen.findByText("visitSavedLocally");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save.mock.calls[0][0].entryId).toBeTruthy();
+  expect(save.mock.calls[1][0].entryId).toBe(save.mock.calls[0][0].entryId);
+  expect(source.value).toBe("");
 });

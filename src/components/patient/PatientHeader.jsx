@@ -1,4 +1,4 @@
-import { Download, RefreshCw, Upload, X, FileText } from "lucide-react";
+import { Download, RefreshCw, Upload, X, FileText, ChevronDown } from "lucide-react";
 import {
   buildInitials,
   formatDobForHeader,
@@ -76,7 +76,10 @@ export default function PatientHeader({
       </div>
 
       <div className="pd-actions-grid">
-        <div className="pd-actions-row">
+        <div className="pd-actions-row pd-primary-actions">
+          <button type="button" className="patients-toolbar-button pd-treatment-primary" onClick={onStartTreatment}>
+            {t('startTreatment')}
+          </button>
           <button
             type="button"
             className="patients-toolbar-button"
@@ -88,14 +91,6 @@ export default function PatientHeader({
               <FileText size={16} />
             </span>
             <span>{t('startIntake')}</span>
-          </button>
-
-          <button
-            type="button"
-            className="patients-toolbar-button"
-            onClick={onStartTreatment}
-          >
-            <span>{t('startTreatment')}</span>
           </button>
 
           <button
@@ -120,42 +115,45 @@ export default function PatientHeader({
 
         <p className="privacy-inline-notice intake-privacy-notice">{t('intakePrivacyNotice')}</p>
 
-        <div className="pd-actions-row">
-          <button
-            type="button"
-            className="patients-toolbar-button"
-            onClick={onExport}
-          >
-            <span className="patients-toolbar-button-icon">
-              <Download size={16} />
-            </span>
-            <span>{t('exportJson')}</span>
-          </button>
+        <details className="pd-secondary-actions">
+          <summary>{t('patientManagementActions')} <ChevronDown size={16} aria-hidden="true" /></summary>
+          <div className="pd-actions-row">
+            <button
+              type="button"
+              className="patients-toolbar-button"
+              onClick={onExport}
+            >
+              <span className="patients-toolbar-button-icon">
+                <Download size={16} />
+              </span>
+              <span>{t('exportJson')}</span>
+            </button>
 
-          <label className="patients-toolbar-button">
-            <span className="patients-toolbar-button-icon">
-              <Upload size={16} />
-            </span>
-            <span>{t('import')}</span>
-            <input
-              type="file"
-              accept="application/json"
-              className="pd-hidden-file"
-              onChange={handleImportChange}
-            />
-          </label>
+            <label className="patients-toolbar-button">
+              <span className="patients-toolbar-button-icon">
+                <Upload size={16} />
+              </span>
+              <span>{t('import')}</span>
+              <input
+                type="file"
+                accept="application/json"
+                className="pd-hidden-file"
+                onChange={handleImportChange}
+              />
+            </label>
 
-          <button
-            type="button"
-            className="patients-toolbar-button"
-            onClick={onSyncPatient}
-          >
-            <span className="patients-toolbar-button-icon">
-              <RefreshCw size={16} />
-            </span>
-            <span>{t('syncPatient')}</span>
-          </button>
-        </div>
+            <button
+              type="button"
+              className="patients-toolbar-button"
+              onClick={onSyncPatient}
+            >
+              <span className="patients-toolbar-button-icon">
+                <RefreshCw size={16} />
+              </span>
+              <span>{t('syncPatient')}</span>
+            </button>
+          </div>
+        </details>
 
         <div className="pd-actions-row pd-actions-row-bottom">
           <button

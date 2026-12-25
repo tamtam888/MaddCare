@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MemoryRouter, useNavigate } from "react-router-dom";
 import TreatmentPage from "./TreatmentPage.jsx";
@@ -30,4 +30,19 @@ it("isolates the treatment draft when the patient changes and rejects mismatched
   expect(save).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Save draft"));
   expect(save).toHaveBeenCalledWith({ patientId: "synthetic-b", text: "Beta note" });
+});
+
+it("keeps the patient route open until saving is confirmed and ignores late saves after switching", async () => {
+  let resolveSave;
+  const save = vi.fn(() => new Promise(resolve => { resolveSave = resolve; }));
+  render(<MemoryRouter initialEntries={["/treatment?patientId=synthetic-a"]}><Harness save={save} /></MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Treatment draft"), { target: { value: "Alpha note" } });
+  fireEvent.click(screen.getByText("Save draft"));
+  expect(screen.getByLabelText("Treatment draft").value).toBe("Alpha note");
+  await act(async () => resolveSave(false));
+  expect(screen.getByLabelText("Treatment draft").value).toBe("Alpha note");
+  fireEvent.click(screen.getByText("Save draft"));
+  fireEvent.click(screen.getByText("Switch patient"));
+  await act(async () => resolveSave(true));
+  expect(screen.getByLabelText("Treatment draft").value).toBe("");
 });

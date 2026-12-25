@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import InlineEditable from "./InlineEditable";
 import VideoPanel from "./VideoPanel";
+import PatientHeader from "./PatientHeader";
 
 afterEach(cleanup);
 
@@ -73,4 +74,19 @@ describe("VideoPanel regression", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close" }));
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+});
+
+it("prioritizes treatment and retains access to patient record management actions", () => {
+  const start = vi.fn();
+  const exportPatient = vi.fn();
+  const { container } = render(<PatientHeader patient={{ firstName: "Synthetic", idNumber: "test" }} onStartTreatment={start} onExport={exportPatient} />);
+  const primary = container.querySelector(".pd-treatment-primary");
+  fireEvent.click(primary);
+  expect(start).toHaveBeenCalledTimes(1);
+  const management = container.querySelector(".pd-secondary-actions");
+  expect(management.open).toBe(false);
+  fireEvent.click(management.querySelector("summary"));
+  expect(management.open).toBe(true);
+  fireEvent.click(management.querySelector("button"));
+  expect(exportPatient).toHaveBeenCalledTimes(1);
 });

@@ -1,5 +1,5 @@
 // src/pages/TreatmentPage.jsx
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import RecordAudio from "../components/RecordAudio";
@@ -36,6 +36,11 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
   const [search, setSearch] = useState("");
 
   const patientId = String(params.get("patientId") || "").trim();
+  const activePatient = useRef(null);
+  useEffect(() => {
+    activePatient.current = patientId;
+    return () => { activePatient.current = null; };
+  }, [patientId]);
 
   const selectedPatient = useMemo(() => {
     if (!patientId) return null;
@@ -62,10 +67,13 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
     setParams({});
   };
 
-  const handleSave = (payload) => {
-    if (!patientId || String(payload?.patientId || "").trim() !== patientId) return;
-    if (typeof onSaveTranscription === "function") onSaveTranscription(payload);
-    if (patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
+  const handleSave = async (payload) => {
+    if (!patientId || String(payload?.patientId || "").trim() !== patientId ||
+        typeof onSaveTranscription !== "function") return false;
+    const saved = await onSaveTranscription(payload);
+    if (saved !== true) return false;
+    if (activePatient.current === patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
+    return true;
   };
 
   // ── No patient selected — show search list ────────────────────────────────

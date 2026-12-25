@@ -920,24 +920,25 @@ export function usePatients() {
     reader.readAsText(file);
   };
 
-  const handleSaveTranscription = async (idNumber, transcriptionText, audioData) => {
+  const handleSaveTranscription = async (idNumber, transcriptionText, audioData, entryId) => {
     const trimmedId = trimId(idNumber);
     const cleanText = (transcriptionText || "").trim();
     const cleanAudio = audioData || null;
 
-    if (!trimmedId) return;
-    if (!cleanText && !cleanAudio) return;
+    if (!trimmedId || !getPatients().some(p => trimId(p.idNumber) === trimmedId)) return false;
+    if (!cleanText && !cleanAudio) return false;
+    const historyId = typeof entryId === "string" && entryId.trim() ? entryId.trim() : safeUuid();
 
     const now = new Date().toISOString();
     let updatedPatientRef = null;
     let newHistoryItemRef = null;
 
-    updatePatientsWithSave((prev) =>
+    const saved = await updatePatientsWithSave((prev) =>
       prev.map((p) => {
         if (trimId(p.idNumber) !== trimmedId) return p;
 
         const historyItem = {
-          id: safeUuid(),
+          id: historyId,
           type: "transcription",
           title: "Treatment transcription",
           date: now,
@@ -949,7 +950,7 @@ export function usePatients() {
 
         updatedPatientRef = normalizePatientPreserve({
           ...p,
-          history: [...ensureArray(p.history), historyItem],
+          history: upsertClinicalEntry(p.history, historyItem),
         });
 
         return updatedPatientRef;
@@ -957,39 +958,44 @@ export function usePatients() {
       [trimmedId]
     );
 
-    if (!hasMedplumSession() || !updatedPatientRef || !newHistoryItemRef) return;
+    if (!saved || !updatedPatientRef || !newHistoryItemRef) return false;
+    if (!hasMedplumSession()) return true;
 
-    try {
-      const medplumId = await ensureMedplumPatient(updatedPatientRef);
-      if (!medplumId) return;
+    // Sync separately from the locally confirmed save; a network delay must not block the visit workflow.
+    void (async () => {
+      try {
+        const medplumId = await ensureMedplumPatient(updatedPatientRef);
+        if (!medplumId) return;
 
-      const subjectRef = `Patient/${medplumId}`;
-      const historyKey = `${trimmedId}:history:${newHistoryItemRef.id}`;
+        const subjectRef = `Patient/${medplumId}`;
+        const historyKey = `${trimmedId}:history:${newHistoryItemRef.id}`;
 
-      const observation = {
-        resourceType: "Observation",
-        status: "final",
-        subject: { reference: subjectRef },
-        effectiveDateTime: now,
-        code: { text: newHistoryItemRef.title || "Treatment transcription" },
-        note: cleanText ? [{ text: cleanText }] : [],
-        identifier: [{ system: APP_IDENTIFIER_SYSTEM, value: historyKey }],
-      };
+        const observation = {
+          resourceType: "Observation",
+          status: "final",
+          subject: { reference: subjectRef },
+          effectiveDateTime: now,
+          code: { text: newHistoryItemRef.title || "Treatment transcription" },
+          note: cleanText ? [{ text: cleanText }] : [],
+          identifier: [{ system: APP_IDENTIFIER_SYSTEM, value: historyKey }],
+        };
 
-      await createIfMissing("Observation", APP_IDENTIFIER_SYSTEM, historyKey, observation);
+        await createIfMissing("Observation", APP_IDENTIFIER_SYSTEM, historyKey, observation);
 
-      const attachment = await resolveAudioAttachment(cleanAudio);
-      if (attachment?.data) {
-        const mediaKey = `${trimmedId}:media:${newHistoryItemRef.id}`;
-        try {
-          await upsertPlayableMedia(subjectRef, mediaKey, attachment.contentType || "audio/webm", attachment.data, now);
-        } catch (e) {
-          console.error("[handleSaveTranscription] Media upload failed:", e);
+        const attachment = await resolveAudioAttachment(cleanAudio);
+        if (attachment?.data) {
+          const mediaKey = `${trimmedId}:media:${newHistoryItemRef.id}`;
+          try {
+            await upsertPlayableMedia(subjectRef, mediaKey, attachment.contentType || "audio/webm", attachment.data, now);
+          } catch (e) {
+            console.error("[handleSaveTranscription] Media upload failed:", e);
+          }
         }
+      } catch (error) {
+        console.error("[handleSaveTranscription] Medplum sync failed:", error);
       }
-    } catch (error) {
-      console.error("[handleSaveTranscription] Medplum sync failed:", error);
-    }
+    })();
+    return true;
   };
 
   const handleSaveReportEntry = async (idNumber, reportEntry) => {

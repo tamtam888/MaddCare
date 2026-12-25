@@ -695,3 +695,24 @@ describe("reconnect reconciliation gate", () => {
     expect(upsertPatientBatch).not.toHaveBeenCalled();
   });
 });
+
+it("confirms local transcription persistence and retries without duplicating a history record", async () => {
+  const { result } = await renderReadyPatients();
+  await act(async () => { await Promise.resolve(); });
+  let fail = true;
+  idbSet.mockImplementation(async (_key, records) => {
+    if (fail && Array.isArray(records) && records.some(p => p.history?.some(h => h.id === "retry-visit"))) {
+      fail = false;
+      throw new Error("Synthetic local storage failure");
+    }
+    return true;
+  });
+  await act(async () => {
+    expect(await result.current.handleSaveTranscription(alpha.idNumber, "First draft", null, "retry-visit")).toBe(false);
+  });
+  await act(async () => {
+    expect(await result.current.handleSaveTranscription(alpha.idNumber, "Revised draft", null, "retry-visit")).toBe(true);
+  });
+  const entries = result.current.patients.find(p => p.idNumber === alpha.idNumber).history;
+  expect(entries.filter(h => h.id === "retry-visit")).toEqual([expect.objectContaining({ summary: "Revised draft" })]);
+});

@@ -3,6 +3,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./RecordAudio.css";
 import { saveAudioBlob, deleteAudioBlob } from "../utils/audioStorage";
 import { useLanguage } from "../i18n/LanguageContext";
+import { safeUuid } from "../utils/patientModel.js";
 
 function pickMimeType() {
   const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"];
@@ -113,6 +114,10 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   const [isRecording, setIsRecording] = useState(false);
   const [isDictating, setIsDictating] = useState(false);
   const [isImproving, setIsImproving] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const saveInProgressRef = useRef(false);
+  const entryIdRef = useRef(null);
 
   const [audioId, setAudioId] = useState(null);
   const [audioURL, setAudioURL] = useState("");
@@ -161,6 +166,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     setAudioId(null);
     setTranscription("");
     setReviewDraft(null);
+    entryIdRef.current = null;
+    setSaveFailed(false);
     setStatusMessage("");
   };
 
@@ -373,8 +380,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     setStatusMessage("Cleared.");
   };
 
-  const handleSave = () => {
-    if (!selectedPatient || typeof onSaveTranscription !== "function" || isImproving || isRecording || isDictating) return;
+  const handleSave = async () => {
+    if (!selectedPatient || typeof onSaveTranscription !== "function" || isImproving || isRecording || isDictating || saveInProgressRef.current) return;
     if (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim())) return;
 
     const text = (reviewDraft ? reviewDraft.text : transcription).trim();
@@ -385,22 +392,35 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
       return;
     }
 
+    entryIdRef.current ??= safeUuid();
     const payload = {
+      entryId: entryIdRef.current,
       text,
       audioId: audioId || null,
       patientId: patientKey,
       createdAt: Date.now(),
     };
 
+    saveInProgressRef.current = true;
+    setIsSaving(true);
     try {
-      if (onSaveTranscription.length <= 1) onSaveTranscription(payload);
-      else onSaveTranscription(patientKey, text, audioId || null);
+      const saved = onSaveTranscription.length <= 1
+        ? await onSaveTranscription(payload)
+        : await onSaveTranscription(patientKey, text, audioId || null, payload.entryId);
+      if (saved !== true) {
+        setSaveFailed(true);
+        setStatusMessage(t('visitSaveFailed'));
+        return;
+      }
 
       resetDraftUIOnly();
-      setStatusMessage("Saved to patient history.");
-    } catch (error) {
-      console.error("Failed to save transcription:", error);
-      alert("Failed to save. Please try again.");
+      setStatusMessage(t('visitSavedLocally'));
+    } catch {
+      setSaveFailed(true);
+      setStatusMessage(t('visitSaveFailed'));
+    } finally {
+      saveInProgressRef.current = false;
+      setIsSaving(false);
     }
   };
 
@@ -424,7 +444,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           type="button"
           className={`record-btn record-btn-main ${isRecording ? "record-btn-active" : ""}`}
           onClick={isRecording ? handleStopRecording : handleStartRecording}
-          disabled={!selectedPatient || isImproving || Boolean(reviewDraft)}
+          disabled={isSaving || !selectedPatient || isImproving || Boolean(reviewDraft)}
         >
           {isRecording ? "Stop audio recording" : "Start audio recording"}
         </button>
@@ -433,7 +453,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           type="button"
           className={`record-btn record-btn-secondary ${isDictating ? "record-btn-active" : ""}`}
           onClick={handleToggleDictation}
-          disabled={!selectedPatient || !canUseSpeechRecognition || isRecording || isImproving || Boolean(reviewDraft)}
+          disabled={isSaving || !selectedPatient || !canUseSpeechRecognition || isRecording || isImproving || Boolean(reviewDraft)}
           title={isRecording ? "Stop recording to start dictation" : ""}
         >
           {isDictating ? "Stop dictation" : "Start dictation"}
@@ -443,7 +463,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           type="button"
           className="record-btn record-btn-secondary"
           onClick={() => setDictationLang((l) => (l === "en-US" ? "he-IL" : "en-US"))}
-          disabled={isDictating || !canUseSpeechRecognition || isImproving || Boolean(reviewDraft)}
+          disabled={isSaving || isDictating || !canUseSpeechRecognition || isImproving || Boolean(reviewDraft)}
           title="Switch dictation language"
         >
           {dictationLang === "he-IL" ? "עב → EN" : "EN → עב"}
@@ -458,7 +478,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
         <textarea
           id="record-source-text"
           className="transcription-textarea"
-          readOnly={isImproving || Boolean(reviewDraft)}
+          readOnly={isSaving || isImproving || Boolean(reviewDraft)}
           value={transcription}
           placeholder="Type or edit the session transcription here."
           onChange={(e) => setTranscription(e.target.value)}
@@ -473,16 +493,18 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
               id="record-review-draft"
               className="transcription-textarea"
               value={reviewDraft.text}
+              readOnly={isSaving}
               onChange={(e) => setReviewDraft((prev) => ({ ...prev, text: e.target.value, approved: false }))}
             />
             <p>{t('visitReviewInstruction')}</p>
             <label className="record-review-check">
               <input type="checkbox" checked={reviewDraft.approved}
-                disabled={!reviewDraft.text.trim()}
+                disabled={isSaving || !reviewDraft.text.trim()}
                 onChange={(e) => setReviewDraft((prev) => ({ ...prev, approved: e.target.checked }))} />
               {t('visitReviewConfirm')}
             </label>
             <button type="button" className="record-footer-btn record-clear-btn"
+              disabled={isSaving}
               onClick={() => { setReviewDraft(null); setStatusMessage(""); }}>
               {t('visitDiscardDraft')}
             </button>
@@ -491,15 +513,15 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
 
         <div className="record-footer-buttons">
           <button type="button" className="record-footer-btn record-save-btn" onClick={handleSave}
-            disabled={isImproving || isRecording || isDictating || (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim()))}>
-            {t('visitSaveNote')}
+            disabled={isSaving || isImproving || isRecording || isDictating || (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim()))}>
+            {t(isSaving ? 'visitSavingNote' : 'visitSaveNote')}
           </button>
 
           <button
             type="button"
             className="record-footer-btn record-ai-btn"
             onClick={handleImprove}
-            disabled={!transcription.trim() || isImproving || isRecording || isDictating || Boolean(reviewDraft)}
+            disabled={isSaving || !transcription.trim() || isImproving || isRecording || isDictating || Boolean(reviewDraft)}
           >
             {t(isImproving ? "visitImproving" : "visitImproveAi")}
           </button>
@@ -508,7 +530,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
             type="button"
             className="record-footer-btn record-clear-btn"
             onClick={handleClear}
-            disabled={(!transcription && !audioId) || isImproving || isRecording || isDictating || Boolean(reviewDraft)}
+            disabled={isSaving || saveFailed || (!transcription && !audioId) || isImproving || isRecording || isDictating || Boolean(reviewDraft)}
           >
             {t('clear')}
           </button>

@@ -699,3 +699,36 @@ html[dir="rtl"] .pd-header-btn {
 .pd-sync-status--error {
   color: #b91c1c;
 }
+
+/* Keep the clinical action immediately accessible; group occasional file actions. */
+.patient-header-wrapper { box-sizing: border-box; }
+.pd-primary-actions .pd-treatment-primary {
+  background: #5145a6;
+  border-color: #5145a6;
+  color: #fff;
+  font-weight: 700;
+}
+.pd-primary-actions .pd-treatment-primary:hover { background: #43378f; border-color: #43378f; }
+.pd-secondary-actions { max-width: 100%; }
+.pd-secondary-actions summary {
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .5rem;
+  min-height: 44px;
+  font-size: .85rem;
+  font-weight: 650;
+  color: #374151;
+  list-style: none;
+}
+.pd-secondary-actions summary::-webkit-details-marker { display: none; }
+.pd-secondary-actions[open] summary svg { transform: rotate(180deg); }
+.pd-secondary-actions[open] .pd-actions-row { margin-top: .25rem; }
+.pd-secondary-actions summary:focus-visible { outline: 2px solid #5145a6; outline-offset: 3px; }
+@media (max-width: 820px) {
+  .pd-primary-actions, .pd-secondary-actions { width: 100%; }
+  .pd-primary-actions .patients-toolbar-button { min-height: 44px; white-space: normal; }
+  .pd-primary-actions .pd-treatment-primary { flex-basis: 100%; justify-content: center; }
+  .pd-secondary-actions .patients-toolbar-button { min-height: 44px; white-space: normal; }
+}

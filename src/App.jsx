@@ -242,8 +242,8 @@ function App() {
       const patientId = String(payload?.patientId || "").trim();
       const text = String(payload?.text || "").trim();
       const audioId = payload?.audioId ?? null;
-      if (!patientId) return;
-      patientsState.handleSaveTranscription(patientId, text, audioId);
+      if (!patientId) return false;
+      return patientsState.handleSaveTranscription(patientId, text, audioId, payload?.entryId);
     },
     [patientsState]
   );
