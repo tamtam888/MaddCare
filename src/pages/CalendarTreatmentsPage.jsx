@@ -9,6 +9,7 @@ import { Bell, RefreshCw } from "lucide-react";
 
 import { useAppointments } from "../appointments/useAppointments";
 import AppointmentDrawer from "../appointments/AppointmentDrawer";
+import { defaultAppointmentSlot, localDateKey, parseCalendarDate } from "../appointments/appointmentDates";
 import { getAllTherapists } from "../therapists/therapistsStore";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { medplum } from "../medplumClient";
@@ -63,7 +64,7 @@ function isRangeWithinClinicHours(start, end) {
   const s = new Date(start);
   const e = new Date(end);
   if (!Number.isFinite(s.getTime()) || !Number.isFinite(e.getTime())) return false;
-  if (e.getTime() <= s.getTime()) return false;
+  if (e.getTime() <= s.getTime() || !sameDay(s, e)) return false;
 
   const startOk = isWithinClinicHours(s);
   const endMinus1ms = new Date(e.getTime() - 1);
@@ -262,6 +263,9 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
   const [therapists, setTherapists] = useState([]);
   const [syncing, setSyncing] = useState(false);
   const reloadRef = useRef(null);
+  const calendarRef = useRef(null);
+  const [calendarDay, setCalendarDay] = useState(() => localDateKey(new Date()));
+  const [initialCalendarView] = useState(() => window.matchMedia?.("(max-width: 768px)")?.matches ? "timeGridDay" : "timeGridWeek");
 
   const [notifOpen, setNotifOpen] = useState(false);
   const notifWrapRef = useRef(null);
@@ -481,26 +485,17 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
     setDrawerOpen(true);
   };
 
-  const getDefaultSlot = () => {
-    const now = new Date();
-    const start = new Date(now);
-    start.setSeconds(0, 0);
-
-    if (start.getHours() < 9) start.setHours(9, 0, 0, 0);
-    else if (start.getHours() >= 18) {
-      start.setDate(start.getDate() + 1);
-      start.setHours(9, 0, 0, 0);
-    } else {
-      start.setHours(start.getHours() + 1, 0, 0, 0);
-    }
-
-    const end = new Date(start);
-    end.setMinutes(end.getMinutes() + 30);
-    return { start, end };
+  const goToCalendarDay = (value) => {
+    const date = parseCalendarDate(value);
+    if (!date) return;
+    calendarRef.current?.getApi().changeView("timeGridDay", date);
+    setCalendarDay(value);
   };
 
   const handleAddClick = () => {
-    const { start, end } = getDefaultSlot();
+    const slot = defaultAppointmentSlot(calendarDay);
+    if (!slot) return;
+    const { start, end } = slot;
 
     if (!isRangeWithinClinicHours(start, end)) {
       alert(t('clinicHoursError'));
@@ -1002,6 +997,10 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
             </button>
           ) : null}
 
+          <label className="mc-calendar-date">
+            <span>{t('calendarChooseDate')}</span>
+            <input type="date" value={calendarDay} onChange={(e) => goToCalendarDay(e.target.value)} />
+          </label>
           <button type="button" className="mc-calendar-add" onClick={handleAddClick}>
             {'+ ' + t('addAppointment')}
           </button>
@@ -1013,7 +1012,9 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
           <FullCalendar
             plugins={[timeGridPlugin, dayGridPlugin, interactionPlugin]}
             locale="en-GB"
-            initialView="timeGridWeek"
+            ref={calendarRef}
+            initialView={initialCalendarView}
+            datesSet={(info) => setCalendarDay(localDateKey(info.view.calendar.getDate()))}
             initialDate={new Date()}
             headerToolbar={{
               left: "prev,next today",
@@ -1060,20 +1061,10 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
             expandRows
             scrollTime="07:00:00"
             navLinks
-            navLinkDayClick={(date) => {
-              const api = date.view.calendar;
-              api.changeView("timeGridDay", date.date);
-            }}
-            navLinkWeekClick={(date) => {
-              const api = date.view.calendar;
-              api.changeView("timeGridWeek", date.date);
-            }}
+            navLinkDayClick={(date) => goToCalendarDay(localDateKey(date))}
+            navLinkWeekClick={(date) => calendarRef.current?.getApi().changeView("timeGridWeek", date)}
             dateClick={(info) => {
               if (info.view.type === "dayGridMonth") info.view.calendar.changeView("timeGridDay", info.date);
-            }}
-            dayCellDidMount={(arg) => {
-              if (arg.view.type !== "dayGridMonth") return;
-              arg.el.addEventListener("dblclick", () => arg.view.calendar.changeView("timeGridDay", arg.date));
             }}
             eventDidMount={eventDidMount}
             eventWillUnmount={eventWillUnmount}
@@ -1089,6 +1080,8 @@ export default function CalendarTreatmentsPage({ medplumProfile, patients = [] }
         initialValues={initialValues}
         onClose={() => setDrawerOpen(false)}
         onSave={handleSave}
+        onOpenPatient={(id) => navigate(`/patients/${encodeURIComponent(id)}`)}
+        onStartTreatment={(id) => navigate(`/treatment?patientId=${encodeURIComponent(id)}`)}
         onDelete={handleDelete}
         loading={false}
         isAdmin={isAdmin}

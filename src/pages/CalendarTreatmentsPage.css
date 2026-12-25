@@ -468,3 +468,33 @@
     font-size: 0.78rem;
   }
 }
+
+.mc-calendar-date {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #374151;
+  font-size: 14px;
+  font-weight: 650;
+}
+.mc-calendar-date input {
+  min-height: 44px;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border: 1px solid #d4c6eb;
+  border-radius: 10px;
+  padding: 6px 10px;
+  color: #111827;
+  background: white;
+  font-size: 16px;
+}
+@media (max-width: 768px) {
+  .mc-calendar-actions { flex-wrap: wrap; }
+  .mc-calendar-date { flex: 1 1 100%; flex-wrap: wrap; }
+  .mc-calendar-date input { flex: 1; }
+  .mc-calendar-add, .mc-icon-button { min-height: 44px; }
+  .mc-calendar-shell .fc .fc-toolbar { flex-wrap: wrap; justify-content: center; }
+  .mc-calendar-shell .fc .fc-toolbar-chunk { flex-wrap: wrap; justify-content: center; }
+  .mc-calendar-shell .fc .fc-button { min-height: 44px; }
+}

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { appointmentInputSchema, AppointmentStatus } from "./appointmentSchema";
-import { toISODateTimeLocalInput, fromISODateTimeLocalInput } from "../utils/dateFormat";
+import { toISODateTimeLocalInput } from "../utils/dateFormat";
+import { parseAppointmentDateTime } from "./appointmentDates";
 import { capitalizeWords, isProbablyId, capitalizeSentences } from "../utils/textFormatters";
 import "./AppointmentDrawer.css";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -158,6 +159,8 @@ function AppointmentDrawerContent({
   onClose,
   onSave,
   onDelete,
+  onOpenPatient,
+  onStartTreatment,
   loading,
   isAdmin = false,
   currentTherapistId = "",
@@ -313,6 +316,14 @@ function AppointmentDrawerContent({
     });
   };
 
+  const leaveForPatient = (action) => {
+    const current = form.getValues();
+    const changed = ["patientId", "therapistId", "start", "end", "status", "notes"].some(
+      (field) => String(current[field] ?? "") !== String(initialValues?.[field] ?? "")
+    );
+    if (!changed || window.confirm(t('calendarLeaveEdit'))) action(resolution.idNumber);
+  };
+
   if (!open) return null;
 
   const showLinked = Boolean(resolution.patient) && Boolean(resolution.idNumber);
@@ -373,25 +384,27 @@ function AppointmentDrawerContent({
 
           <div className="mc-grid2">
             <div className="mc-field">
-              <label className="mc-label">{t('start')}</label>
+              <label className="mc-label" htmlFor="mc-appointment-start">{t('start')}</label>
               <input
                 className="mc-input"
                 type="datetime-local"
+                id="mc-appointment-start"
                 lang="en-GB"
                 value={toISODateTimeLocalInput(startValue)}
-                onChange={(e) => setValue("start", fromISODateTimeLocalInput(e.target.value), { shouldValidate: true })}
+                onChange={(e) => setValue("start", parseAppointmentDateTime(e.target.value), { shouldValidate: true, shouldDirty: true })}
               />
               {errors.start && <p className="mc-error">{String(errors.start.message)}</p>}
             </div>
 
             <div className="mc-field">
-              <label className="mc-label">{t('end')}</label>
+              <label className="mc-label" htmlFor="mc-appointment-end">{t('end')}</label>
               <input
                 className="mc-input"
                 type="datetime-local"
+                id="mc-appointment-end"
                 lang="en-GB"
                 value={toISODateTimeLocalInput(endValue)}
-                onChange={(e) => setValue("end", fromISODateTimeLocalInput(e.target.value), { shouldValidate: true })}
+                onChange={(e) => setValue("end", parseAppointmentDateTime(e.target.value), { shouldValidate: true, shouldDirty: true })}
               />
               {errors.end && <p className="mc-error">{String(errors.end.message)}</p>}
             </div>
@@ -449,6 +462,21 @@ function AppointmentDrawerContent({
             <label className="mc-label">{t('notes')}</label>
             <textarea className="mc-textarea" rows={4} {...register("notes")} onBlur={handleNotesBlur} />
           </div>
+
+          {mode === "edit" && showLinked && resolution.idNumber === initialPatientId && (onOpenPatient || onStartTreatment) && (
+            <div className="mc-patient-shortcuts">
+              {onOpenPatient && (
+                <button type="button" className="mc-button" onClick={() => {
+                  leaveForPatient(onOpenPatient);
+                }}>{t('backToPatient')}</button>
+              )}
+              {onStartTreatment && (
+                <button type="button" className="mc-button mc-button--primary" onClick={() => {
+                  leaveForPatient(onStartTreatment);
+                }}>{t('startSession')}</button>
+              )}
+            </div>
+          )}
 
           {showLinked && resolution.patient && (
             <div className="mc-video-section">
