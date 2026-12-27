@@ -38,6 +38,7 @@ jobs:
         run: |
           npm ci --prefix docs/rls-review --ignore-scripts
           npm test --prefix docs/rls-review
+          REQUIRE_HANDOFF_DB=1 npm exec -- vitest run docs/maddvideo-review/handoff.test.js
           node docs/rls-review/verify-live-isolation.mjs
       - name: Install Chromium for isolated smoke tests
         run: npx playwright install --with-deps chromium
