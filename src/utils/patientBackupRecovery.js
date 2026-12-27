@@ -48,6 +48,7 @@ export function planPatientBackupRecovery(backup, scope, identity, occupiedIds) 
       base: pending?.base ?? null,
       patient: pending ? normalizePatientPreserve(pending.patient) : patient,
       recoveryOnly: true,
+      ...(pending?.cloudMissing ? { cloudMissing: true } : {}),
     });
   }
   return { entries, skipped };

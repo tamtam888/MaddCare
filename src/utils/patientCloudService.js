@@ -5,44 +5,43 @@ import { normalizePatientPreserve } from "./patientModel.js";
 const SUPABASE_TABLE = "mc_patients";
 
 async function loadPatientsFromSupabase(therapistId, isAdmin) {
-  let query = supabase
-    .from(SUPABASE_TABLE)
-    .select("id_number,data,updated_at")
-    .order("updated_at", { ascending: false });
-
-  // Admins see all patients; therapists see only their own.
-  // "local-therapist" is the offline default — skip filtering so offline
-  // installs still function without a real therapist ID.
-  if (!isAdmin && therapistId && therapistId !== "local-therapist") {
-    query = query.or(
-      `therapist_id.eq.${therapistId},allowed_therapists.cs.{${therapistId}}`
-    );
+  // An incomplete response is not evidence that any patient disappeared.
+  // Read every page in stable ID order and fail closed on an inconsistent count.
+  const pageSize = 500;
+  let expectedCount = null;
+  const patients = [];
+  const ids = new Set();
+  for (let offset = 0; ; ) {
+    let query = supabase.from(SUPABASE_TABLE)
+      .select("id_number,data,updated_at", { count: "exact" })
+      .order("id_number", { ascending: true });
+    if (!isAdmin && therapistId && therapistId !== "local-therapist") {
+      query = query.or(`therapist_id.eq.${therapistId},allowed_therapists.cs.{${therapistId}}`);
+    }
+    const { data, error, count } = await query.range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    if (!Array.isArray(data) || !Number.isSafeInteger(count) || count < 0 ||
+        (expectedCount !== null && count !== expectedCount)) {
+      throw new Error("Incomplete or inconsistent patient snapshot");
+    }
+    expectedCount = count;
+    for (const row of data) {
+      const id = trimId(row?.id_number);
+      if (!id || !row?.data || trimId(row.data.idNumber) !== id || ids.has(id)) {
+        throw new Error("Invalid or duplicate patient in cloud snapshot");
+      }
+      ids.add(id);
+      patients.push(normalizePatientPreserve(row.data));
+    }
+    offset += data.length;
+    if (offset === expectedCount) return patients;
+    if (!data.length || offset > expectedCount) throw new Error("Incomplete patient snapshot");
   }
-
-  const { data, error } = await query;
-
-  if (error) throw error;
-
-  return ensureArray(data)
-    .map((row) => row?.data)
-    .filter(Boolean)
-    .map((p) => normalizePatientPreserve(p));
 }
 
 async function upsertPatientToSupabase(patient) {
-  const idNumber = trimId(patient?.idNumber);
-  if (!idNumber) return;
-
-  const payload = {
-    id_number: idNumber,
-    data: normalizePatientPreserve({ ...patient, idNumber }),
-    therapist_id: patient.therapistId || null,
-    allowed_therapists: ensureArray(patient.allowedTherapists),
-    updated_at: new Date().toISOString(),
-  };
-
-  const { error } = await supabase.from(SUPABASE_TABLE).upsert(payload, { onConflict: "id_number" });
-  if (error) throw error;
+  // Legacy single-record entry point: do not create a missing row implicitly.
+  return upsertPatientBatch([patient]);
 }
 
 async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
@@ -67,14 +66,27 @@ async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
 
 export { loadPatientsFromSupabase, upsertPatientToSupabase, deletePatientFromSupabase };
 
-export async function upsertPatientBatch(batch) {
-  const payload = batch.map((p) => ({
-    id_number: trimId(p.idNumber),
-    data: p,
-    therapist_id: p.therapistId || null,
-    allowed_therapists: ensureArray(p.allowedTherapists),
-    updated_at: new Date().toISOString(),
-  }));
-  const { error } = await supabase.from(SUPABASE_TABLE).upsert(payload, { onConflict: "id_number" });
-  if (error) throw error;
+export async function upsertPatientBatch(batch, baselines = new Map()) {
+  for (const p of batch) {
+    const id = trimId(p.idNumber);
+    if (!id) throw new Error("Missing patient ID for cloud write");
+    const payload = {
+      id_number: id,
+      data: p,
+      therapist_id: p.therapistId || null,
+      allowed_therapists: ensureArray(p.allowedTherapists),
+      updated_at: new Date().toISOString(),
+    };
+    // Only an explicitly new journal entry may insert. An update to a row
+    // deleted after reconciliation must affect zero rows, never recreate it.
+    const table = supabase.from(SUPABASE_TABLE);
+    const query = baselines.get(id) === null
+      ? table.insert(payload)
+      : table.update(payload).eq("id_number", id);
+    const { data, error } = await query.select("id_number");
+    if (error) throw error;
+    if (!Array.isArray(data) || data.length !== 1 || trimId(data[0]?.id_number) !== id) {
+      throw new Error("Cloud patient write was not confirmed");
+    }
+  }
 }

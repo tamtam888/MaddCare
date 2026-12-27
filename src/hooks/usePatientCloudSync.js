@@ -3,7 +3,7 @@ import { trimId } from "../utils/fhirPatient.js";
 import { normalizePatientPreserve } from "../utils/patientModel.js";
 import { upsertPatientBatch } from "../utils/patientCloudService.js";
 
-export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcileBeforeSend = false) {
+export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcileBeforeSend = false, getQueuedBaseline, onReconciliationNeeded, prepareBatch) {
   const cloudQueueRef = useRef(new Map());
   const revisions = useRef(new Map());
   const onlineRef = useRef(typeof navigator !== "undefined" ? navigator.onLine : true);
@@ -33,7 +33,14 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
       }
 
       try {
-        await upsertPatientBatch(batch);
+        const baselines = new Map(batch.map(patient => {
+          const id = trimId(patient.idNumber);
+          return [id, getQueuedBaseline?.(id)];
+        }));
+        if (prepareBatch && (!await prepareBatch(baselines) || !onlineRef.current || paused.current)) {
+          throw new Error("Cloud write could not be prepared safely");
+        }
+        await upsertPatientBatch(batch, baselines);
         await onAcknowledged?.(batch.map(patient => ({
           patient,
           revision: sentRevisions.get(trimId(patient.idNumber)),
@@ -54,6 +61,12 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
             revisions.current.set(id, sentRevisions.get(id));
           }
         }
+        if (reconcileBeforeSend) {
+          // A partial/ambiguous batch or a concurrent deletion requires a
+          // fresh authoritative read. Do not retry the old write blindly.
+          paused.current = true;
+          onReconciliationNeeded?.();
+        }
         console.error("[patients] cloud sync failed", error);
         setCloudSyncStatus(prev => {
           const next = { ...prev };
@@ -70,7 +83,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
       }
       if (cloudQueueRef.current.size) scheduleFlush();
     }, 900);
-  }, [onAcknowledged, setCloudSyncStatus]);
+  }, [onAcknowledged, setCloudSyncStatus, reconcileBeforeSend, getQueuedBaseline, onReconciliationNeeded, prepareBatch]);
 
   const enqueueCloudUpsert = useCallback((patient, revision) => {
     const id = trimId(patient?.idNumber);

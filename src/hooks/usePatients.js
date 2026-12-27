@@ -70,6 +70,7 @@ export function usePatients() {
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
   const [localStorageStatus, setLocalStorageStatus] = useState("loading");
   const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
+  const [quarantinedCount, setQuarantinedCount] = useState(0);
 
   const cachedPatientsRef = useRef([]);
   const deletingPatientIds = useRef(new Set());
@@ -87,6 +88,9 @@ export function usePatients() {
   const committedBackupRef = useRef(null);
   const backupDayRef = useRef(null);
   const backupChainRef = useRef(Promise.resolve());
+  const reconciliationRequested = useRef(false);
+  const requestReconciliation = useCallback(() => { reconciliationRequested.current = true; }, []);
+  const getQueuedBaseline = useCallback(id => pendingRef.current.get(id)?.base, []);
 
   const refreshDailyBackup = useCallback((snapshot) => {
     if (!activeRef.current || !identity.therapistId || identity.therapistId === "local-therapist") return;
@@ -124,6 +128,22 @@ export function usePatients() {
     };
   }, [refreshDailyBackup]);
 
+  // Quarantined copies are not active patients, but must remain available in
+  // the account's recovery checkpoint alongside their pending journal.
+  const backupSnapshot = useCallback((records, entries) => {
+    const scoped = filterPatientsByIdentity(records, identity.therapistId, identity.isAdmin);
+    const byId = new Map(scoped.map(p => [trimId(p.idNumber), p]));
+    for (const entry of entries) {
+      if (entry.cloudMissing && filterPatientsByIdentity([entry.patient], identity.therapistId, identity.isAdmin).length) {
+        byId.set(trimId(entry.patient.idNumber), entry.patient);
+      }
+    }
+    return {
+      patients: Array.from(byId.values()),
+      pending: { version: 1, entries: entries.filter(e => byId.has(trimId(e.patient.idNumber))) },
+    };
+  }, [identity]);
+
   const persistPatients = useCallback((nextPatients) => {
     // Never replace the cache if the original cache or journal failed to load.
     if (!localCacheReady.current || !journalReady.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) {
@@ -149,12 +169,7 @@ export function usePatients() {
         await idbSet(KV_PATIENTS, safe, [[journalKey, journal]]);
         // Do not replace the last successful backup with an uncommitted edit.
         safeWriteLocalBackup(safe);
-        const backupPatients = filterPatientsByIdentity(safe, identity.therapistId, identity.isAdmin);
-        const backupIds = new Set(backupPatients.map(p => trimId(p.idNumber)));
-        refreshDailyBackup({
-          patients: backupPatients,
-          pending: { version: 1, entries: journal.entries.filter(e => backupIds.has(trimId(e.patient.idNumber))) },
-        });
+        refreshDailyBackup(backupSnapshot(safe, journal.entries));
         if (activeRef.current) setLocalStorageStatus("ready");
         return true;
       } catch (error) {
@@ -165,7 +180,7 @@ export function usePatients() {
     });
     persistChainRef.current = saved.catch(() => false);
     return persistChainRef.current;
-  }, [identity, journalKey, refreshDailyBackup]);
+  }, [identity, journalKey, refreshDailyBackup, backupSnapshot]);
 
   const acknowledge = useCallback(async (sent) => {
     if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
@@ -185,10 +200,26 @@ export function usePatients() {
     if (changed) await persistPatients(getPatients());
   }, [getPatients, journalKey, persistPatients]);
 
+  const prepareCloudBatch = useCallback(async (baselines) => {
+    if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return false;
+    let changed = false;
+    for (const [id, base] of baselines) {
+      if (base !== null) continue;
+      const entry = pendingRef.current.get(id);
+      if (!entry || entry.cloudMissing || entry.recoveryOnly || entry.insertAttempted) return false;
+      // Persist the intent before sending an insert. If the response or app
+      // is lost, absence on a later read cannot authorize a second insert.
+      pendingRef.current.set(id, { ...entry, insertAttempted: true });
+      changed = true;
+    }
+    if (changed && !await persistPatients(getPatients())) return false;
+    return activeRef.current && pendingStorageKey(getCurrentIdentity()) === journalKey;
+  }, [getPatients, journalKey, persistPatients]);
+
   const {
     cloudQueueRef, onlineRef, enqueueCloudUpsert, runPatientDeletion,
     pauseCloudSync, resumeCloudSync, waitForCloudIdle, clearCloudQueue,
-  } = usePatientCloudSync(setCloudSyncStatus, acknowledge, true);
+  } = usePatientCloudSync(setCloudSyncStatus, acknowledge, true, getQueuedBaseline, requestReconciliation, prepareCloudBatch);
 
   const sendAfterSave = useCallback((entries, saved) => {
     saved.then(success => {
@@ -220,6 +251,10 @@ export function usePatients() {
       const byId = new Map(records.map(p => [trimId(p.idNumber), p]));
       for (const entry of pendingRef.current.values()) {
         const patient = entry.patient;
+        if (entry.cloudMissing) {
+          byId.delete(trimId(patient.idNumber));
+          continue;
+        }
         if (filterPatientsByIdentity([patient], identity.therapistId, identity.isAdmin).length) {
           byId.set(trimId(patient.idNumber), patient);
         }
@@ -239,6 +274,7 @@ export function usePatients() {
             const id = trimId(entry?.patient?.idNumber);
             if (!id || typeof entry.revision !== "string") throw new Error("Invalid pending patient entry");
             if (!pendingRef.current.has(id)) pendingRef.current.set(id, entry);
+            if (entry.cloudMissing) conflictedIds.current.add(id);
           }
         }
         journalReady.current = true;
@@ -272,17 +308,13 @@ export function usePatients() {
       if (pendingRef.current.size) {
         setCloudSyncStatus(prev => ({
           ...prev,
-          ...Object.fromEntries(Array.from(pendingRef.current.keys(), id => [id, "pending"])),
+          ...Object.fromEntries(Array.from(pendingRef.current, ([id, entry]) => [id, entry.cloudMissing ? "error" : "pending"])),
         }));
       }
       loaded = true;
+      setQuarantinedCount(Array.from(pendingRef.current.values()).filter(e => e.cloudMissing).length);
       if (localCacheReady.current && journalReady.current) {
-        const backupPatients = overlayPending(visible);
-        const backupIds = new Set(backupPatients.map(p => trimId(p.idNumber)));
-        refreshDailyBackup({
-          patients: backupPatients,
-          pending: { version: 1, entries: Array.from(pendingRef.current.values()).filter(e => backupIds.has(trimId(e.patient.idNumber))) },
-        });
+        refreshDailyBackup(backupSnapshot(overlayPending(visible), Array.from(pendingRef.current.values())));
       }
       setLocalStorageStatus(localCacheReady.current && journalReady.current ? "ready" : "error");
     }
@@ -301,7 +333,10 @@ export function usePatients() {
         if (cancelled || !onlineRef.current || connectionVersion !== connectionGeneration) return;
         const pendingAtRequest = new Set(pendingRef.current.keys());
         const deletionVersion = deletionGeneration.current;
-        const cloudPatients = await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin);
+        const cloudPatients = filterPatientsByIdentity(
+          await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin),
+          identity.therapistId, identity.isAdmin
+        );
         if (cancelled || !onlineRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
             deletionGeneration.current !== deletionVersion || connectionVersion !== connectionGeneration) return;
         // The journal, not an old RAM queue, is authoritative after a reconnect.
@@ -309,16 +344,36 @@ export function usePatients() {
         const cloudById = new Map(cloudPatients.map(p => [trimId(p.idNumber), p]));
         const retry = [];
         const conflicts = [];
+        const releasedIds = new Set();
         for (const entry of pendingRef.current.values()) {
           const id = trimId(entry.patient.idNumber);
           if (!filterPatientsByIdentity([entry.patient], identity.therapistId, identity.isAdmin).length) continue;
           const remote = cloudById.get(id) || null;
-          if (entry.recoveryOnly) {
+          if (entry.cloudMissing) {
+            // Only an identical authorized cloud copy clears quarantine. A
+            // different copy requires review; never replay a missing record.
+            if (remote && sameSnapshot(remote, entry.patient)) {
+              pendingRef.current.delete(id);
+              conflictedIds.current.delete(id);
+              releasedIds.add(id);
+              setCloudSyncStatus(prev => ({ ...prev, [id]: "ok" }));
+            } else {
+              conflicts.push(id);
+              conflictedIds.current.add(id);
+            }
+          } else if (entry.recoveryOnly) {
             // A recovery archive may contain a record deleted on another device.
             // Never replay a restored copy without a separate review.
             conflicts.push(id);
             conflictedIds.current.add(id);
             cloudQueueRef.current.delete(id);
+          } else if (!remote && (entry.base || entry.insertAttempted)) {
+            // A previously existing record disappeared. Absence is not proof
+            // of deletion (permissions can change). Preserve the draft only
+            // in the durable recovery journal; never recreate it automatically.
+            pendingRef.current.set(id, { ...entry, cloudMissing: true, recoveryOnly: true });
+            conflictedIds.current.add(id);
+            conflicts.push(id);
           } else if (sameSnapshot(remote, entry.patient)) {
             pendingRef.current.delete(id);
             conflictedIds.current.delete(id);
@@ -339,14 +394,25 @@ export function usePatients() {
         let reconciliationSaved;
         setPatients(prev => {
           const visible = filterPatientsByIdentity(prev, identity.therapistId, identity.isAdmin);
+          for (const patient of visible) {
+            const id = trimId(patient.idNumber);
+            if (!id || cloudById.has(id) || protectedIds.has(id) || pendingRef.current.has(id)) continue;
+            // Includes legacy local-only records: retain the full copy because
+            // a missing cloud row cannot establish why it is absent.
+            pendingRef.current.set(id, { revision: safeUuid(), base: patient, patient, recoveryOnly: true, cloudMissing: true });
+            conflictedIds.current.add(id);
+            conflicts.push(id);
+          }
           const merged = mergePatients(visible, cloudPatients);
           const byId = new Map(merged.map(p => [trimId(p.idNumber), p]));
           const current = new Map(visible.map(p => [trimId(p.idNumber), p]));
           for (const id of protectedIds) {
+            if (releasedIds.has(id)) continue;
             if (current.has(id)) byId.set(id, current.get(id));
             else byId.delete(id);
           }
           const safe = overlayPending(Array.from(byId.values()));
+          setQuarantinedCount(Array.from(pendingRef.current.values()).filter(e => e.cloudMissing).length);
           reconciliationSaved = persistPatients(safe);
           sendAfterSave(retry, reconciliationSaved);
           return safe;
@@ -359,6 +425,7 @@ export function usePatients() {
             connectionGeneration === connectionVersion && deletionGeneration.current === deletionVersion &&
             pendingStorageKey(getCurrentIdentity()) === journalKey) {
           needsReconciliation = false;
+          reconciliationRequested.current = false;
           resumeCloudSync();
         }
       } catch (error) {
@@ -380,25 +447,41 @@ export function usePatients() {
       pauseCloudSync();
     };
     const retryTimer = setInterval(() => {
-      if (needsReconciliation && onlineRef.current) loadFromCloudAndMerge();
+      if ((needsReconciliation || reconciliationRequested.current) && onlineRef.current) loadFromCloudAndMerge();
     }, 15000);
+    const onFocus = () => {
+      if (document.visibilityState !== "hidden" && onlineRef.current) {
+        needsReconciliation = true;
+        loadFromCloudAndMerge();
+      }
+    };
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
     return () => {
       cancelled = true;
       activeRef.current = false;
       clearInterval(retryTimer);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
     };
   }, [clearCloudQueue, cloudQueueRef, identity, journalKey, onlineRef, pauseCloudSync,
-    persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, waitForCloudIdle]);
+    persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, waitForCloudIdle, backupSnapshot]);
 
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
     : "";
 
   const updatePatientsWithSave = (updater, syncIds = []) => {
+    if (syncIds.some(id => pendingRef.current.get(trimId(id))?.cloudMissing)) {
+      alert(document.documentElement.lang === "he"
+        ? "רשומה ממתינה לבדיקה ושחזור. לא ניתן לייבא או לערוך אותה לפני הבדיקה."
+        : "A patient is held for recovery. Review the stored copy before importing or editing.");
+      return Promise.resolve(false);
+    }
     if (syncIds.some(id => deletingPatientIds.current.has(trimId(id)))) {
       alert("A patient deletion is in progress. Wait for its result before editing.");
       return Promise.resolve(false);
@@ -429,7 +512,8 @@ export function usePatients() {
     return committed;
   };
 
-  const patientIdExists = (idNumber) => [...getPatients(), ...cachedPatientsRef.current].some((p) => trimId(p.idNumber) === trimId(idNumber));
+  const patientIdExists = (idNumber) => pendingRef.current.has(trimId(idNumber)) ||
+    [...getPatients(), ...cachedPatientsRef.current].some((p) => trimId(p.idNumber) === trimId(idNumber));
   const patientEpoch = id => patientEpochs.current.get(id) || 0;
   const invalidatePatient = id => patientEpochs.current.set(id, patientEpoch(id) + 1);
 
@@ -795,7 +879,7 @@ export function usePatients() {
     if (!file) return;
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const raw = String(reader.result || "");
         const json = JSON.parse(raw);
@@ -826,11 +910,10 @@ export function usePatients() {
             })
           );
 
-          updatePatientsWithSave((prev) => {
+          const saved = await updatePatientsWithSave((prev) => {
             return mergePatients(prev, prepared);
           }, prepared.map(p => p.idNumber));
-
-          alert("Patients imported successfully!");
+          if (saved) alert("Patients imported successfully!");
           return;
         }
 
@@ -906,11 +989,10 @@ export function usePatients() {
           carePlansByIdNumber.set(idNumber, list);
         });
 
-        updatePatientsWithSave((prev) => {
+        const saved = await updatePatientsWithSave((prev) => {
           return mergePatients(prev, importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
         }, importedPatients.map(p => p.idNumber));
-
-        alert("Patients imported successfully!");
+        if (saved) alert("Patients imported successfully!");
       } catch (error) {
         console.error("[handleImportPatients] Failed:", error);
         alert("Import failed. Check console for details.");
@@ -1262,7 +1344,8 @@ export function usePatients() {
       conflictedIds.current.add(id);
       cloudQueueRef.current.delete(id);
     }
-    const next = setPatients(prev => [...prev, ...plan.entries.map(e => e.patient)]);
+    const next = setPatients(prev => [...prev, ...plan.entries.filter(e => !e.cloudMissing).map(e => e.patient)]);
+    setQuarantinedCount(Array.from(pendingRef.current.values()).filter(e => e.cloudMissing).length);
     setCloudSyncStatus(prev => ({
       ...prev,
       ...Object.fromEntries(plan.entries.map(e => [trimId(e.patient.idNumber), "error"])),
@@ -1283,6 +1366,7 @@ export function usePatients() {
     editingPatient,
     localStorageStatus,
     dailyBackupStatus,
+    quarantinedCount,
     readDailyBackup,
     restoreDailyBackup,
 

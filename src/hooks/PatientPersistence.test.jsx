@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
 import { supabase } from "../lib/supabase";
-import { deletePatientFromSupabase } from "../utils/patientCloudService.js";
+import { deletePatientFromSupabase, loadPatientsFromSupabase, upsertPatientBatch } from "../utils/patientCloudService.js";
 
 vi.mock("../medplumClient", () => ({ medplum: {} }));
 vi.mock("../lib/supabase", () => ({ supabase: { from: vi.fn() } }));
@@ -85,8 +85,10 @@ describe("cloud queue and service integration (mocked transport)", () => {
 
   beforeEach(() => {
     vi.useFakeTimers();
-    upsert = vi.fn().mockResolvedValue({ error: null });
-    supabase.from.mockReset().mockReturnValue({ upsert });
+    upsert = vi.fn().mockResolvedValue({ data: [{ id_number: syntheticPatient.idNumber }], error: null });
+    supabase.from.mockReset().mockReturnValue({
+      update: payload => ({ eq: () => ({ select: () => upsert(payload) }) }),
+    });
   });
 
   async function flush() {
@@ -103,15 +105,15 @@ describe("cloud queue and service integration (mocked transport)", () => {
     await flush();
     expect(supabase.from).toHaveBeenCalledWith("mc_patients");
     expect(upsert).toHaveBeenCalledTimes(1);
-    expect(upsert).toHaveBeenCalledWith([
+    expect(upsert).toHaveBeenCalledWith(
       expect.objectContaining({
         id_number: syntheticPatient.idNumber,
         therapist_id: "test-owner",
         allowed_therapists: ["test-shared"],
         data: expect.objectContaining({ ...syntheticPatient, firstName: "Edited" }),
         updated_at: expect.any(String),
-      }),
-    ], { onConflict: "id_number" });
+      })
+    );
     expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
     expect(result.current.cloudQueueRef.current.size).toBe(0);
   });
@@ -159,11 +161,11 @@ describe("cloud queue and service integration (mocked transport)", () => {
     });
     await flush();
     expect(upsert).toHaveBeenCalledTimes(1);
-    await act(async () => { resolveFirst({ error: null }); });
+    await act(async () => { resolveFirst({ data: [{ id_number: syntheticPatient.idNumber }], error: null }); });
     expect(result.current.status[syntheticPatient.idNumber]).toBe("pending");
     await flush();
     expect(upsert).toHaveBeenCalledTimes(2);
-    expect(upsert.mock.calls[1][0][0].data.firstName).toBe("Newer");
+    expect(upsert.mock.calls[1][0].data.firstName).toBe("Newer");
     expect(result.current.status[syntheticPatient.idNumber]).toBe("ok");
   });
 });
@@ -187,8 +189,10 @@ describe("serialized patient deletion (mocked transport)", () => {
   let upsert;
   beforeEach(() => {
     vi.useFakeTimers();
-    upsert = vi.fn().mockResolvedValue({ error: null });
-    supabase.from.mockReset().mockReturnValue({ upsert });
+    upsert = vi.fn().mockResolvedValue({ data: [{ id_number: syntheticPatient.idNumber }], error: null });
+    supabase.from.mockReset().mockReturnValue({
+      update: payload => ({ eq: () => ({ select: () => upsert(payload) }) }),
+    });
   });
 
   it("waits for a running upsert and discards queued edits only after successful deletion", async () => {
@@ -203,7 +207,7 @@ describe("serialized patient deletion (mocked transport)", () => {
     act(() => { operation = result.current.runPatientDeletion(syntheticPatient.idNumber, deletion); });
     await act(async () => { await vi.advanceTimersByTimeAsync(900); });
     expect(deletion).not.toHaveBeenCalled();
-    await act(async () => { resolveFirst({ error: null }); await operation; });
+    await act(async () => { resolveFirst({ data: [{ id_number: syntheticPatient.idNumber }], error: null }); await operation; });
     expect(deletion).toHaveBeenCalledTimes(1);
     expect(result.current.cloudQueueRef.current.has(syntheticPatient.idNumber)).toBe(false);
     await act(async () => { await vi.advanceTimersByTimeAsync(900); });
@@ -235,5 +239,60 @@ describe("serialized patient deletion (mocked transport)", () => {
     });
     expect(deletion).toHaveBeenCalledTimes(1);
     await act(async () => { finish(); await first; });
+  });
+});
+
+describe("complete cloud snapshot and non-recreating writes", () => {
+  it("reads every page even if the server limits page size and uses stable ordering", async () => {
+    const second = { ...syntheticPatient, idNumber: "synthetic-002" };
+    const range = vi.fn()
+      .mockResolvedValueOnce({ count: 2, data: [{ id_number: syntheticPatient.idNumber, data: syntheticPatient }] })
+      .mockResolvedValueOnce({ count: 2, data: [{ id_number: second.idNumber, data: second }] });
+    const or = vi.fn().mockReturnValue({ range });
+    const order = vi.fn().mockReturnValue({ or });
+    const select = vi.fn().mockReturnValue({ order });
+    supabase.from.mockReset().mockReturnValue({ select });
+    expect((await loadPatientsFromSupabase("test-owner", false)).map(p => p.idNumber))
+      .toEqual([syntheticPatient.idNumber, second.idNumber]);
+    expect(select).toHaveBeenCalledWith("id_number,data,updated_at", { count: "exact" });
+    expect(order).toHaveBeenCalledWith("id_number", { ascending: true });
+    expect(range.mock.calls).toEqual([[0, 499], [1, 500]]);
+  });
+
+  it("rejects an incomplete or inconsistent cloud response", async () => {
+    const range = vi.fn()
+      .mockResolvedValueOnce({ count: 2, data: [{ id_number: syntheticPatient.idNumber, data: syntheticPatient }] })
+      .mockResolvedValueOnce({ count: 2, data: [] });
+    supabase.from.mockReset().mockReturnValue({ select: () => ({ order: () => ({ range }) }) });
+    await expect(loadPatientsFromSupabase("test-owner", true)).rejects.toThrow("Incomplete");
+    range.mockReset().mockResolvedValueOnce({ count: 1, data: [{ id_number: "different-id", data: syntheticPatient }] });
+    await expect(loadPatientsFromSupabase("test-owner", true)).rejects.toThrow("Invalid");
+  });
+
+  it("updates an existing patient and refuses to recreate a row removed during sync", async () => {
+    const select = vi.fn().mockResolvedValue({ data: [], error: null });
+    const eq = vi.fn().mockReturnValue({ select });
+    const update = vi.fn().mockReturnValue({ eq });
+    const insert = vi.fn();
+    const upsert = vi.fn();
+    supabase.from.mockReset().mockReturnValue({ update, insert, upsert });
+    await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]])))
+      .rejects.toThrow("not confirmed");
+    expect(eq).toHaveBeenCalledWith("id_number", syntheticPatient.idNumber);
+    expect(insert).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it("inserts only an explicitly new record and never overwrites an existing ID", async () => {
+    const select = vi.fn().mockResolvedValue({ data: [{ id_number: syntheticPatient.idNumber }], error: null });
+    const insert = vi.fn().mockReturnValue({ select });
+    const update = vi.fn();
+    supabase.from.mockReset().mockReturnValue({ insert, update });
+    await upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, null]]));
+    expect(insert).toHaveBeenCalledWith(expect.objectContaining({ id_number: syntheticPatient.idNumber }));
+    expect(update).not.toHaveBeenCalled();
+    select.mockResolvedValueOnce({ error: new Error("Duplicate synthetic ID") });
+    await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, null]]))).rejects.toThrow("Duplicate");
+    expect(update).not.toHaveBeenCalled();
   });
 });

@@ -716,3 +716,120 @@ it("confirms local transcription persistence and retries without duplicating a h
   const entries = result.current.patients.find(p => p.idNumber === alpha.idNumber).history;
   expect(entries.filter(h => h.id === "retry-visit")).toEqual([expect.objectContaining({ summary: "Revised draft" })]);
 });
+
+describe("cross-device absence safeguards (synthetic data only)", () => {
+  const journalKey = "patients_pending_v1:test-owner:therapist";
+
+  function durableCache(entries = [], patients = [alpha, beta]) {
+    const records = new Map([["patients_v1", patients], [journalKey, { version: 1, entries }]]);
+    idbGet.mockImplementation(async key => records.get(key) ?? null);
+    idbSet.mockImplementation(async (key, value, additional = []) => {
+      records.set(key, structuredClone(value));
+      for (const [k, v] of additional) records.set(k, structuredClone(v));
+      return true;
+    });
+    return records;
+  }
+
+  it("holds a clean missing record outside the active list, preserves it in the recovery checkpoint and across reload", async () => {
+    localStorage.setItem("mc_logged_in", "1");
+    const records = durableCache();
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    let hook = renderHook(usePatients);
+    await waitFor(() => {
+      expect(hook.result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+      expect(hook.result.current.quarantinedCount).toBe(1);
+      expect(records.get(journalKey).entries[0]).toMatchObject({ cloudMissing: true, recoveryOnly: true, patient: expect.objectContaining(alpha) });
+      expect(records.get("patients_v1").map(p => p.idNumber)).toEqual([beta.idNumber]);
+    });
+    await waitFor(() => expect(records.get("patients_daily_backup_v1:" + journalKey)?.current.patients)
+      .toEqual(expect.arrayContaining([expect.objectContaining(alpha)])));
+    await act(async () => { await hook.result.current.handleCreatePatient(alpha); });
+    expect(hook.result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+    hook.unmount();
+    vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    hook = renderHook(usePatients);
+    await waitFor(() => expect(hook.result.current.localStorageStatus).toBe("ready"));
+    expect(hook.result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+    expect(hook.result.current.quarantinedCount).toBe(1);
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("preserves an unsynced edit to a now-missing cloud record without replaying it", async () => {
+    const edited = { ...alpha, phone: "555-0190" };
+    const records = durableCache([{ revision: "offline-edit", base: alpha, patient: edited }], [edited, beta]);
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.quarantinedCount).toBe(1));
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+    expect(records.get(journalKey).entries[0]).toMatchObject({ cloudMissing: true, patient: edited, base: alpha });
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error");
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("keeps a truly new offline patient active and sends it as an insert", async () => {
+    const fresh = { ...alpha, idNumber: "synthetic-new", id: "new" };
+    const records = durableCache([{ revision: "offline-create", base: null, patient: fresh }], [fresh, beta]);
+    let intentWasDurable = false;
+    upsertPatientBatch.mockImplementationOnce(async () => {
+      intentWasDurable = records.get(journalKey).entries[0].insertAttempted === true;
+    });
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(upsertPatientBatch).toHaveBeenCalled(), { timeout: 2500 });
+    expect(result.current.quarantinedCount).toBe(0);
+    expect(result.current.patients.map(p => p.idNumber)).toContain(fresh.idNumber);
+    expect(upsertPatientBatch.mock.calls[0][1].get(fresh.idNumber)).toBeNull();
+    expect(intentWasDurable).toBe(true);
+  });
+
+  it("holds a previously attempted insert with no cloud row instead of recreating it after a lost response", async () => {
+    const records = durableCache([{ revision: "lost-response", base: null, patient: alpha, insertAttempted: true }]);
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.quarantinedCount).toBe(1));
+    expect(records.get(journalKey).entries[0]).toMatchObject({ cloudMissing: true, insertAttempted: true, patient: alpha });
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("never treats a failed cloud read as disappearance", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const records = durableCache();
+    loadPatientsFromSupabase.mockRejectedValue(new Error("Synthetic interrupted request"));
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(loadPatientsFromSupabase).toHaveBeenCalled());
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([alpha.idNumber, beta.idNumber]);
+    expect(result.current.quarantinedCount).toBe(0);
+    expect(records.get(journalKey).entries).toEqual([]);
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("returns an identical authorized cloud record to the active list without sending a write", async () => {
+    const records = durableCache([{ revision: "held", base: alpha, patient: alpha, cloudMissing: true, recoveryOnly: true }], [beta]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(result.current.patients.map(p => p.idNumber)).toContain(alpha.idNumber));
+    expect(result.current.quarantinedCount).toBe(0);
+    await waitFor(() => expect(records.get(journalKey).entries).toEqual([]));
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("reconciles when the therapist returns to an open app", async () => {
+    durableCache();
+    const { result } = await renderReadyPatients();
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    await waitFor(() => expect(result.current.quarantinedCount).toBe(1));
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+  });
+
+  it("keeps a differing remote copy quarantined, rather than replacing the recovery copy", async () => {
+    const records = durableCache([{ revision: "held", base: alpha, patient: alpha, cloudMissing: true, recoveryOnly: true }], [beta]);
+    loadPatientsFromSupabase.mockResolvedValue([{ ...alpha, phone: "555-0199" }, beta]);
+    const { result } = renderHook(usePatients);
+    await waitFor(() => expect(idbSet).toHaveBeenCalled());
+    expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
+    expect(records.get(journalKey).entries[0].patient).toEqual(alpha);
+    expect(result.current.quarantinedCount).toBe(1);
+  });
+});

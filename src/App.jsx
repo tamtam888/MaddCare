@@ -110,18 +110,22 @@ function SimplePage({ title, text }) {
   );
 }
 
-function PatientStorageNotice({ status, backupStatus }) {
+function PatientStorageNotice({ status, backupStatus, quarantinedCount = 0 }) {
   const { lang } = useLanguage();
-  if (status !== "error" && backupStatus !== "error") return null;
+  if (status !== "error" && backupStatus !== "error" && quarantinedCount === 0) return null;
   return (
     <div role="alert" className="trial-warning-banner">
       {status === "error"
         ? (lang === "he"
           ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
           : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving.")
-        : (lang === "he"
-          ? "הגיבוי היומי לא הושלם. אין להסתמך עליו עד שהשמירה תאומת."
-          : "Daily backup did not complete. Do not rely on it until saving is verified.")}
+        : backupStatus === "error"
+          ? (lang === "he"
+            ? "הגיבוי היומי לא הושלם. אין להסתמך עליו עד שהשמירה תאומת."
+            : "Daily backup did not complete. Do not rely on it until saving is verified.")
+          : (lang === "he"
+            ? `${quarantinedCount} רשומות לא אומתו בענן. הן הופרדו מהרשימה הפעילה ונשמרו לשחזור מקומי בלבד. יש לבדוק לפני המשך טיפול.`
+            : `${quarantinedCount} records could not be verified in the cloud. They are held for local recovery, outside the active list. Review before continuing care.`)}
     </div>
   );
 }
@@ -265,7 +269,7 @@ function App() {
       {loggedIn && !isLoginRoute ? <Sidebar /> : null}
 
       <div className="app-main-area">
-        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} />}
+        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} quarantinedCount={patientsState.quarantinedCount} />}
         {loggedIn && !isLoginRoute && trialDaysLeft !== null && trialDaysLeft <= 7 && !trialExpired ? (
           <div className="trial-warning-banner">
             ⏳ Trial: {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left — contact us to continue your subscription.

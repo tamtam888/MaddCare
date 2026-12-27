@@ -1,7 +1,7 @@
 name: Pilot refactor verification
 on:
   push:
-    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225]
+    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227]
   pull_request:
     branches: [pilot-therapists-v1]
 permissions:
