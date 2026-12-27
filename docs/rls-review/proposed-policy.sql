@@ -48,7 +48,7 @@ as $$
     and u.is_anonymous is false and u.email_confirmed_at is not null
     and u.deleted_at is null and (u.banned_until is null or u.banned_until <= now())
     and p.active is true and p.national_id ~ '^[0-9]{9}$'
-    and p.role in ('therapist', 'admin')
+    and p.role in ('therapist', 'admin', 'system_admin')
     and u.raw_app_meta_data->>'medicalcare_therapist_id' = p.national_id
     and u.raw_app_meta_data->>'medicalcare_role' = p.role
     and u.raw_app_meta_data->'medicalcare_active' = 'true'::jsonb
@@ -98,33 +98,35 @@ grant select (national_id,full_name,username,role,active,gender,work_days,phone,
   on public.profiles to authenticated;
 create policy mc_profile_read on public.profiles for select to authenticated using (
   national_id = (select therapist_id from medicalcare_private.actor())
-  or (select actor_role from medicalcare_private.actor()) = 'admin'
+  or (select actor_role from medicalcare_private.actor()) in ('admin', 'system_admin')
 );
 
--- Existing owner/shared/admin patient access is retained. Only an owner or
+-- Existing owner/shared/clinical-admin patient access is retained.
+-- System administrators have directory access but no clinical authority,
+-- even when accidentally listed as an owner or in a legacy share. Only an owner or
 -- admin can delete; shared therapists may edit clinical data but never grant access.
 grant select, insert, update, delete on public.mc_patients to authenticated;
 create policy mc_patient_read on public.mc_patients for select to authenticated using (
   (select actor_role from medicalcare_private.actor()) = 'admin'
-  or therapist_id = (select therapist_id from medicalcare_private.actor())
-  or (select therapist_id from medicalcare_private.actor()) = any(allowed_therapists)
+  or therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
+  or (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin')) = any(allowed_therapists)
 );
 create policy mc_patient_insert on public.mc_patients for insert to authenticated with check (
-  therapist_id = (select therapist_id from medicalcare_private.actor())
+  therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
   and coalesce(cardinality(allowed_therapists),0) = 0
 );
 create policy mc_patient_update on public.mc_patients for update to authenticated using (
   (select actor_role from medicalcare_private.actor()) = 'admin'
-  or therapist_id = (select therapist_id from medicalcare_private.actor())
-  or (select therapist_id from medicalcare_private.actor()) = any(allowed_therapists)
+  or therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
+  or (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin')) = any(allowed_therapists)
 ) with check (
   (select actor_role from medicalcare_private.actor()) = 'admin'
-  or therapist_id = (select therapist_id from medicalcare_private.actor())
-  or (select therapist_id from medicalcare_private.actor()) = any(allowed_therapists)
+  or therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
+  or (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin')) = any(allowed_therapists)
 );
 create policy mc_patient_delete on public.mc_patients for delete to authenticated using (
   (select actor_role from medicalcare_private.actor()) = 'admin'
-  or therapist_id = (select therapist_id from medicalcare_private.actor())
+  or therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
 );
 
 -- RLS WITH CHECK alone cannot compare OLD / NEW. Enforce immutable row ID
@@ -136,7 +138,7 @@ declare actor record;
 begin
   if current_user <> 'authenticated' then return new; end if;
   select * into actor from medicalcare_private.actor();
-  if actor.therapist_id is null then raise exception 'Patient write requires verified membership' using errcode='42501'; end if;
+  if actor.therapist_id is null or actor.actor_role not in ('therapist','admin') then raise exception 'Patient write requires verified clinical membership' using errcode='42501'; end if;
   if tg_op = 'UPDATE' then
     if new.id_number is distinct from old.id_number or new.therapist_id is distinct from old.therapist_id then
       raise exception 'Patient identity and owner cannot be changed by a browser' using errcode='42501';
@@ -173,18 +175,18 @@ for each row execute function medicalcare_private.guard_patient_write();
 grant select, insert, update on public.mc_intakes to authenticated;
 create policy mc_intake_read on public.mc_intakes for select to authenticated using (
   (select actor_role from medicalcare_private.actor()) = 'admin'
-  or (therapist_id = (select therapist_id from medicalcare_private.actor())
+  or (therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
     and exists (select 1 from public.mc_patients p where p.id_number = mc_intakes.patient_id))
 );
 create policy mc_intake_insert on public.mc_intakes for insert to authenticated with check (
-  therapist_id = (select therapist_id from medicalcare_private.actor())
+  therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
   and exists (select 1 from public.mc_patients p where p.id_number = mc_intakes.patient_id)
 );
 create policy mc_intake_update on public.mc_intakes for update to authenticated using (
-  therapist_id = (select therapist_id from medicalcare_private.actor())
+  therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
   and exists (select 1 from public.mc_patients p where p.id_number = mc_intakes.patient_id)
 ) with check (
-  therapist_id = (select therapist_id from medicalcare_private.actor())
+  therapist_id = (select therapist_id from medicalcare_private.actor() where actor_role in ('therapist','admin'))
   and exists (select 1 from public.mc_patients p where p.id_number = mc_intakes.patient_id)
 );
 create function medicalcare_private.guard_intake_write() returns trigger
