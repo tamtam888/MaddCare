@@ -1,7 +1,7 @@
 name: Pilot refactor verification
 on:
   push:
-    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227, fix/pilot-auth-security-20261227]
+    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227, fix/pilot-auth-security-20261227, fix/pilot-rls-isolation-20261227]
   pull_request:
     branches: [pilot-therapists-v1]
 permissions:
@@ -33,6 +33,12 @@ jobs:
         if: ${{ !cancelled() }}
       - run: npm run build
         if: ${{ !cancelled() }}
+      - name: Verify isolated therapist RLS policies (synthetic PostgreSQL only)
+        if: ${{ !cancelled() && hashFiles('docs/rls-review/package-lock.json') != '' }}
+        run: |
+          npm ci --prefix docs/rls-review --ignore-scripts
+          npm test --prefix docs/rls-review
+          node docs/rls-review/verify-live-isolation.mjs
       - name: Install Chromium for isolated smoke tests
         run: npx playwright install --with-deps chromium
       - name: Verify secure production build rejects forged local identities
