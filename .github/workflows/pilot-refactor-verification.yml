@@ -42,6 +42,17 @@ jobs:
           node docs/rls-review/verify-live-isolation.mjs
       - name: Install Chromium for isolated smoke tests
         run: npx playwright install --with-deps chromium
+      - name: Verify account-local media in real IndexedDB (synthetic data only)
+        run: |
+          VITE_SUPABASE_URL= VITE_SUPABASE_ANON_KEY= VITE_AI_SERVER_URL= npm run dev -- --mode media-isolation-test > /tmp/pilot-media-test.log 2>&1 &
+          MEDIA_PID=$!
+          trap 'kill "$MEDIA_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:5173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://localhost:5173/ > /dev/null
+          npx playwright test tests/pilot-local-media.spec.js --project=chromium --reporter=line --retries=0
       - name: Verify secure production build rejects forged local identities
         run: |
           ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-auth-preview.log 2>&1 &
