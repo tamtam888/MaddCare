@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isPilotLoggedIn } from "../lib/pilotSession.js";
-import { getCurrentIdentity } from "../utils/patientIdentity.js";
+import { getCurrentIdentity, patientJournalKey } from "../utils/patientIdentity.js";
 import { encryptPatientBackup, decryptPatientBackup } from "../utils/encryptedPatientBackup.js";
 import { backupFolderFilename, verifyExistingBackupFile, writeVerifiedBackupFile } from "../utils/patientBackupFolder.js";
 
 function currentScope() {
   if (!isPilotLoggedIn()) return null;
-  const { therapistId, isAdmin } = getCurrentIdentity();
-  if (!therapistId || therapistId === "local-therapist") return null;
-  return "patients_pending_v1:" + encodeURIComponent(therapistId) + ":" + (isAdmin ? "admin" : "therapist");
+  const identity = getCurrentIdentity();
+  if (!identity.therapistId || identity.therapistId === "local-therapist") return null;
+  return patientJournalKey(identity);
 }
 
 export function useLocalBackupFolder({ enabled, readDailyBackup }) {
