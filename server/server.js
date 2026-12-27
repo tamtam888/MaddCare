@@ -1,6 +1,7 @@
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
+import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 
 dotenv.config();
 
@@ -234,10 +235,10 @@ app.post("/api/ai/treatment-report", async (req, res) => {
       "If care plan goals exist, align goals and statuses with them.",
       "",
       "Care plan context JSON (may be null):",
-      JSON.stringify(safeCarePlan, null, 2),
+      JSON.stringify(redactClinicalPayload(safeCarePlan), null, 2),
       "",
       "Selected visits JSON:",
-      JSON.stringify(safeVisits, null, 2),
+      JSON.stringify(redactClinicalPayload(safeVisits), null, 2),
     ].join("\n");
 
     const payload = buildChatPayload({ model, system, user, temperature: 0.2, max_tokens: 1400 });
@@ -269,7 +270,7 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     const apiKey = requireApiKey(res);
     if (!apiKey) return;
 
-    const input = String(req.body?.text || "").trim();
+    const input = redactClinicalText(req.body?.text || "").trim();
     if (!input) {
       return res.status(400).json({ error: "Missing text" });
     }
