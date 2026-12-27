@@ -8,7 +8,7 @@ No database, storage, deployment, branch merge, or production settings changed.
 - MedicalCare's PatientDetailsPage, PatientsPage, MediaPage and AppointmentDrawer launch external workflows with patient identity and therapist context in URL parameters. The receiver depends on this context today; removing it unilaterally can break registration, Intake and patient linking.
 - MaddVideo's currentTherapistStore and patientBridgeStore treat URL/local persistence as identity and membership. Intake and session stores have unscoped record-ID operations. Admin pages rely on a local flag. These are not authorization boundaries.
 - The media list and upload server handlers use privileged storage access without independently authenticating the calling therapist or checking patient membership. Signed links must be issued only after verified authorization. Upload also needs validated content, size and server-controlled storage paths.
-- MedicalCare has consent controls on several launch screens, but UI controls alone do not enforce consent at the server. The calendar launch also needs equivalent consent checks.
+- MedicalCare has consent controls on several launch screens, but UI controls alone do not enforce consent at the server. The calendar launch now checks explicit consent on this review branch (not deployed).
 - Intake sync must use verified identity and the reviewed RLS policy; current integration compatibility needs end-to-end verification before rollout.
 
 ## Candidate
@@ -22,6 +22,43 @@ query projection must be verified against the actual schema in an isolated envir
 Policy for historical playback after consent revocation remains an explicit review item.
 The configuration gate requires an explicit boolean true; it is not proof of RLS
 installation. The module is deliberately disabled until the reviewed RLS is validated.
+
+## One-time handoff candidate
+handoff.js reuses the media authorization candidate (inject createMediaAuthorizer).
+It issues a cryptographically random 256-bit code with a maximum lifetime of 60
+seconds, stores only its hash, and returns a configured HTTPS receiver URL with
+the opaque code in a fragment, not in a query string. The receiver must independently
+sign in to the same trusted MedicalCare Auth; no bearer token is passed in the link.
+The code binds the specific patient, mode, language and verified user/therapist.
+Redemption rechecks current membership, clinical role and dated video consent.
+The PostgreSQL adapter in handoffStore.js atomically deletes the matching unexpired
+row before returning the workflow context. The SQL is a private-schema prototype;
+no live migration was generated or applied. Expired rows must be purged on schedule.
+A dedicated restricted backend database role and verified private schema configuration
+are required before integration; never allow browser access to this store.
+
+The caller cannot choose the redirect host. Deployment configuration must use an
+explicitly approved isolated receiver URL, never the existing public deployment.
+Future endpoints must accept POST only over HTTPS, enforce origin/CSRF protections
+appropriate to the authentication transport, rate limit, and set Cache-Control:
+no-store. Do not log codes, tokens, or patient identifiers. The receiver must clear
+the fragment immediately, retain the code in memory only and use POST to redeem
+with its independently verified session. If authentication or redemption fails,
+show a localized retry message; never fall back to legacy unverified links.
+No patient details are returned by the handoff other than the authorized ID needed
+to load workflow context. Every subsequent media/data request needs separate checks.
+
+The complete new path is not connected to either application yet. The legacy four
+launchers remain intact to avoid breaking the existing workflows. Before enabling,
+wire both apps together and verify the current consent mapping and persistent store
+under actual reviewed RLS in an isolated environment. The 60-second lifetime is
+a proposed safety default; require a fresh launch if login exceeds it.
+
+Tests: `npm ci --prefix docs/rls-review --ignore-scripts` then
+`REQUIRE_HANDOFF_DB=1 npm exec -- vitest run docs/maddvideo-review/handoff.test.js`.
+The database tests use the existing pinned PGlite dependency. They verify atomic
+redemption, expiry cleanup, and denial of direct private-schema access. CI explicitly
+requires these tests after installing the isolated dependency.
 
 ## Test and rollout plan
 1. Verify backups (MedicalCare and separate MaddVideo storage), Auth account mapping,
