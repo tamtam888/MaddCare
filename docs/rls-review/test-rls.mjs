@@ -46,6 +46,13 @@ try {
     assert.equal((await rows("select count(*)::int as n from information_schema.columns where table_name='profiles' and column_name='auth_user_id'"))[0].n,0);
   });
   await db.exec('drop policy extra_unknown on public.mc_patients');
+  await insertPatient('unassigned-with-share',null,[B]);
+  await test('pre-existing unassigned share prevents policy rollout without data loss',async()=>{
+    await assert.rejects(db.exec(proposal),/ownerless records with sharing require trusted review/);
+    await db.exec('rollback');
+    assert.equal((await rows("select count(*)::int as n from public.mc_patients where id_number='unassigned-with-share'"))[0].n,1);
+  });
+  await db.exec("delete from public.mc_patients where id_number='unassigned-with-share'");
   await db.exec(proposal);
   for (const [id,identity] of ids) {
     const role=id===M?'admin':'therapist';
@@ -55,6 +62,7 @@ try {
     await query('insert into public.profiles(national_id,role,active,full_name,password,auth_user_id) values($1,$2,$3,$4,$5,$6)',[id,role,id!==D,'Synthetic','fixture-only',id===C?null:identity.uid]);
   }
   await insertPatient('a-private',A); await insertPatient('b-private',B); await insertPatient('shared',A,[B]);
+  await insertPatient('unassigned-null',null); await insertPatient('unassigned-unknown','199999999');
   for (const [id,patientId,owner] of [[IA,'a-private',A],[IB,'b-private',B],[IS,'shared',B]]) {
     await query('insert into public.mc_intakes(id,patient_id,therapist_id) values($1,$2,$3)',[id,patientId,owner]);
   }
@@ -108,10 +116,13 @@ try {
   await test('B cannot edit A private intake',async()=>assert.equal((await rows("update public.mc_intakes set status='forged' where id=$1 returning id",[IA])).length,0));
   await test('B cannot create intake on behalf of A',()=>denied('insert into public.mc_intakes(id,patient_id,therapist_id) values(gen_random_uuid(),$1,$2)',['shared',A]));
   await asRole('authenticated',M);
-  await test('verified admin retains existing patient visibility',async()=>assert.deepEqual(await patientIds(),['a-new','a-private','b-private','shared']));
+  await test('verified admin retains existing patient visibility',async()=>assert.deepEqual(await patientIds(),['a-new','a-private','b-private','shared','unassigned-null','unassigned-unknown']));
   await test('verified admin retains profile directory without passwords',async()=>assert.deepEqual(await profileIds(),[A,B,C,D,M]));
   await test('admin cannot read legacy passwords',()=>denied('select password from public.profiles'));
   await test('admin cannot change roles directly in browser',()=>denied("update public.profiles set role='admin'"));
+  await test('admin cannot share a record without an owner',()=>denied("update public.mc_patients set allowed_therapists=$1,data=jsonb_set(data,'{allowedTherapists}',to_jsonb($1::text[])) where id_number='unassigned-null'",[[B]]));
+  await test('admin cannot share a record with an unknown owner',()=>denied("update public.mc_patients set allowed_therapists=$1,data=jsonb_set(data,'{allowedTherapists}',to_jsonb($1::text[])) where id_number='unassigned-unknown'",[[B]]));
+  await test('unassigned legacy rows remain intact for review',async()=>assert.equal((await rows("select id_number from public.mc_patients where id_number like 'unassigned-%'")).length,2));
   await test('admin cannot transfer a patient owner from the browser',()=>denied("update public.mc_patients set therapist_id=$1,data=jsonb_set(data,'{therapistId}',to_jsonb($1::text)) where id_number='a-private'",[B]));
   await test('admin can explicitly share a patient',async()=>assert.equal((await rows("update public.mc_patients set allowed_therapists=$1,data=jsonb_set(data,'{allowedTherapists}',to_jsonb($1::text[])) where id_number='a-private' returning id_number",[[B]])).length,1));
   await asRole('authenticated',B);

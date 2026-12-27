@@ -9,6 +9,20 @@ begin
   end if;
 end $$;
 
+-- Do not publish a pre-existing share for an ownerless/unassigned patient.
+-- No legacy record is deleted/rewritten: leave ownerless, unshared records
+-- visible only to the verified admin pending an explicit ownership decision.
+do $$
+begin
+  if exists (select 1 from public.mc_patients p
+    where coalesce(cardinality(p.allowed_therapists),0)>0
+      and (p.therapist_id is null or not exists (
+        select 1 from public.profiles t where t.national_id=p.therapist_id and t.role in ('therapist','admin')
+      ))) then
+    raise exception 'MedicalCare: ownerless records with sharing require trusted review';
+  end if;
+end $$;
+
 -- A trusted operator must explicitly link existing profiles to Auth users.
 -- Never infer links from browser-submitted IDs, names or email addresses.
 alter table public.profiles add column auth_user_id uuid unique references auth.users(id) on delete set null;
@@ -127,8 +141,17 @@ begin
     if new.id_number is distinct from old.id_number or new.therapist_id is distinct from old.therapist_id then
       raise exception 'Patient identity and owner cannot be changed by a browser' using errcode='42501';
     end if;
-    if actor.actor_role <> 'admin' and coalesce(new.allowed_therapists,'{}'::text[]) is distinct from coalesce(old.allowed_therapists,'{}'::text[]) then
-      raise exception 'Only a verified administrator can change patient sharing' using errcode='42501';
+    if coalesce(new.allowed_therapists,'{}'::text[]) is distinct from coalesce(old.allowed_therapists,'{}'::text[]) then
+      if actor.actor_role <> 'admin' then
+        raise exception 'Only a verified administrator can change patient sharing' using errcode='42501';
+      end if;
+      -- Administrators may inspect unassigned legacy records, but must not
+      -- expose them through sharing before ownership is explicitly resolved.
+      if coalesce(cardinality(new.allowed_therapists),0)>0 and (new.therapist_id is null or not exists (
+        select 1 from public.profiles t where t.national_id=new.therapist_id and t.role in ('therapist','admin')
+      )) then
+        raise exception 'Resolve patient ownership before sharing' using errcode='42501';
+      end if;
     end if;
   end if;
   if jsonb_typeof(new.data) is distinct from 'object'
