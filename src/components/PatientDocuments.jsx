@@ -44,22 +44,25 @@ function kindIcon(kind) {
 
 function DocPreviewModal({ doc, onClose }) {
   const [url, setUrl] = useState(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const kind = inferDocKind(doc);
   const { t } = useLanguage();
 
   useEffect(() => {
     let objectUrl = null;
+    let cancelled = false;
 
     if (kind === "image" || kind === "pdf") {
       getDocumentBlob(doc.id).then((blob) => {
-        if (blob) {
+        if (blob && !cancelled) {
           objectUrl = URL.createObjectURL(blob);
           setUrl(objectUrl);
-        }
-      });
+        } else if (!cancelled) setLoadFailed(true);
+      }).catch(() => { if (!cancelled) setLoadFailed(true); });
     }
 
     return () => {
+      cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
   }, [doc.id, kind]);
@@ -114,7 +117,7 @@ function DocPreviewModal({ doc, onClose }) {
           )}
 
           {(kind === "image" || kind === "pdf") && !url && (
-            <p className="doc-modal-loading">Loading…</p>
+            <p className="doc-modal-loading">{loadFailed ? t('localMediaOperationFailed') : "Loading…"}</p>
           )}
         </div>
       </div>
@@ -123,20 +126,34 @@ function DocPreviewModal({ doc, onClose }) {
 }
 
 export default function PatientDocuments({ patientKey }) {
+  return <PatientDocumentsContent key={patientKey} patientKey={patientKey} />;
+}
+
+function PatientDocumentsContent({ patientKey }) {
   const [docs, setDocs] = useState([]);
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const [previewDoc, setPreviewDoc] = useState(null);
   const fileInputRef = useRef(null);
+  const requestRef = useRef({ sequence: 0, active: false });
   const { t } = useLanguage();
 
   const refresh = useCallback(() => {
-    if (!patientKey) return;
-    listDocuments(patientKey).then(setDocs);
-  }, [patientKey]);
+    const state = requestRef.current;
+    if (!patientKey || !state.active) return;
+    const request = ++state.sequence;
+    listDocuments(patientKey).then(rows => {
+      if (state.active && request === state.sequence) setDocs(rows);
+    }).catch(() => {
+      if (state.active && request === state.sequence) setError(t('localMediaOperationFailed'));
+    });
+  }, [patientKey, t]);
 
   useEffect(() => {
+    const state = requestRef.current;
+    state.active = true;
     refresh();
+    return () => { state.active = false; state.sequence++; };
   }, [refresh]);
 
   const handleFileChange = async (e) => {
@@ -154,6 +171,8 @@ export default function PatientDocuments({ patientKey }) {
     try {
       await addDocument(patientKey, file);
       refresh();
+    } catch {
+      setError(t('localMediaOperationFailed'));
     } finally {
       setUploading(false);
     }
@@ -162,12 +181,14 @@ export default function PatientDocuments({ patientKey }) {
   const handleDelete = async (docId) => {
     const ok = window.confirm(t('deleteDocumentConfirm'));
     if (!ok) return;
-    await deleteDocument(docId);
-    refresh();
+    try { await deleteDocument(docId); refresh(); }
+    catch { setError(t('localMediaOperationFailed')); }
   };
 
   const handleDownload = async (doc) => {
-    const blob = await getDocumentBlob(doc.id);
+    let blob;
+    try { blob = await getDocumentBlob(doc.id); }
+    catch { setError(t('localMediaOperationFailed')); return; }
     if (!blob) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -259,6 +280,7 @@ export default function PatientDocuments({ patientKey }) {
 
       {previewDoc && (
         <DocPreviewModal
+          key={previewDoc.id}
           doc={previewDoc}
           onClose={() => setPreviewDoc(null)}
         />
