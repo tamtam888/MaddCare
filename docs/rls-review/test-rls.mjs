@@ -4,15 +4,16 @@ import { PGlite } from '@electric-sql/pglite';
 
 const db = new PGlite(); // Always an ephemeral local DB; no network or credentials.
 const file = name => readFile(new URL(name, import.meta.url), 'utf8');
-const A = '100000001', B = '100000002', C = '100000003', D = '100000004', M = '100000005';
-const ids = new Map([A,B,C,D,M].map((id,i)=>[id, {uid:`00000000-0000-4000-8000-00000000000${i+1}`,sid:`00000000-0000-4000-9000-00000000000${i+1}`} ]));
+const A = '100000001', B = '100000002', C = '100000003', D = '100000004', M = '100000005', S = '100000006';
+const ids = new Map([A,B,C,D,M,S].map((id,i)=>[id, {uid:`00000000-0000-4000-8000-00000000000${i+1}`,sid:`00000000-0000-4000-9000-00000000000${i+1}`} ]));
+const roleFor = id => id===M?'admin':id===S?'system_admin':'therapist';
 const metadata = (id, role='therapist', active=true) => ({medicalcare_therapist_id:id,medicalcare_role:role,medicalcare_active:active});
 const query = async (sql, args=[]) => db.query(sql,args);
 const rows = async (sql, args=[]) => (await query(sql,args)).rows;
 const asRole = async (role, id, options={}) => {
   await db.exec('reset role');
   const identity = ids.get(id);
-  const claims = id ? {sub: identity.uid,session_id:identity.sid,app_metadata:metadata(id,id===M?'admin':'therapist'),...options} : options;
+  const claims = id ? {sub: identity.uid,session_id:identity.sid,app_metadata:metadata(id,roleFor(id)),...options} : options;
   await query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify(claims)]);
   await db.exec(`set role ${role}`);
 };
@@ -55,7 +56,7 @@ try {
   await db.exec("delete from public.mc_patients where id_number='unassigned-with-share'");
   await db.exec(proposal);
   for (const [id,identity] of ids) {
-    const role=id===M?'admin':'therapist';
+    const role=roleFor(id);
     await query('insert into auth.users(id,raw_app_meta_data,email_confirmed_at,is_anonymous) values($1,$2,now(),false)',[identity.uid,metadata(id,role)]);
     await query('insert into auth.sessions(id,user_id) values($1,$2)',[identity.sid,identity.uid]);
     // D is inactive; C is deliberately unlinked. No real patient identifiers.
@@ -117,7 +118,7 @@ try {
   await test('B cannot create intake on behalf of A',()=>denied('insert into public.mc_intakes(id,patient_id,therapist_id) values(gen_random_uuid(),$1,$2)',['shared',A]));
   await asRole('authenticated',M);
   await test('verified admin retains existing patient visibility',async()=>assert.deepEqual(await patientIds(),['a-new','a-private','b-private','shared','unassigned-null','unassigned-unknown']));
-  await test('verified admin retains profile directory without passwords',async()=>assert.deepEqual(await profileIds(),[A,B,C,D,M]));
+  await test('verified admin retains profile directory without passwords',async()=>assert.deepEqual(await profileIds(),[A,B,C,D,M,S]));
   await test('admin cannot read legacy passwords',()=>denied('select password from public.profiles'));
   await test('admin cannot change roles directly in browser',()=>denied("update public.profiles set role='admin'"));
   await test('admin cannot share a record without an owner',()=>denied("update public.mc_patients set allowed_therapists=$1,data=jsonb_set(data,'{allowedTherapists}',to_jsonb($1::text[])) where id_number='unassigned-null'",[[B]]));
@@ -159,6 +160,25 @@ try {
   await query('delete from auth.sessions where id=$1',[ids.get(A).sid]);
   await asRole('authenticated',A);
   await test('revoked session cannot access data',async()=>assert.deepEqual(await patientIds(),[]));
+  await root();
+  // Deliberately corrupt synthetic legacy ownership/sharing to model accidental
+  // assignment to an operational administrator. RLS must still deny access.
+  await insertPatient('system-admin-owned',S);
+  await insertPatient('system-admin-shared',B,[S]);
+  const systemIntake = '00000000-0000-4000-a000-000000000009';
+  await query('insert into public.mc_intakes(id,patient_id,therapist_id) values($1,$2,$3)',[systemIntake,'system-admin-owned',S]);
+  await asRole('authenticated',S);
+  await test('system administrator can read the profile directory',async()=>assert.deepEqual(await profileIds(),[A,B,C,D,M,S]));
+  await test('system administrator cannot read legacy passwords',()=>denied('select password from public.profiles'));
+  await test('system administrator cannot elevate own clinical role',()=>denied("update public.profiles set role='admin'"));
+  await test('system administrator sees no patient even with accidental owner or share assignment',async()=>assert.deepEqual(await patientIds(),[]));
+  await test('system administrator cannot create a clinical patient',()=>assert.rejects(insertPatient('system-admin-new',S),e=>e.code==='42501'));
+  await test('system administrator cannot edit clinical patient',async()=>assert.equal((await rows("update public.mc_patients set updated_at=now() where id_number='system-admin-owned' returning id_number")).length,0));
+  await test('system administrator cannot delete clinical patient',async()=>assert.equal((await rows("delete from public.mc_patients where id_number='system-admin-owned' returning id_number")).length,0));
+  await test('system administrator sees no intake even if accidentally assigned',async()=>assert.deepEqual(await intakeIds(),[]));
+  await test('system administrator cannot create clinical intake',()=>denied("insert into public.mc_intakes(id,patient_id,therapist_id) values(gen_random_uuid(),$1,$2)",['system-admin-owned',S]));
+  await test('system administrator cannot modify clinical intake',async()=>assert.equal((await rows("update public.mc_intakes set status='forged' where id=$1 returning id",[systemIntake])).length,0));
+  await test('system administrator cannot delete clinical intake',()=>denied('delete from public.mc_intakes where id=$1',[systemIntake]));
   await root();
   await test('denied operations did not change B private clinical record',async()=>assert.equal((await rows("select data->>'note' as note from public.mc_patients where id_number='b-private'"))[0].note,'synthetic'));
   console.log(`\n${count} synthetic PostgreSQL assertions passed.`);
