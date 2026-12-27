@@ -1,11 +1,12 @@
 // src/utils/audioStorage.js
+import { captureLocalMediaScope } from "./localMediaScope.js";
 const DB_NAME = "medicalcare-db";
 const STORE_NAME = "audio";
 const DB_VERSION = 1;
 
-function openDB() {
+function openDB(scope) {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(scope.databaseName(DB_NAME), DB_VERSION);
 
     request.onupgradeneeded = () => {
       const db = request.result;
@@ -25,42 +26,62 @@ function closeQuietly(db) {
   } catch { /* Optional operation failed; retain existing fallback. */ }
 }
 
-export async function saveAudioBlob(audioId, blob) {
-  const db = await openDB();
+async function saveInScope(scope, audioId, blob) {
+  const db = await openDB(scope);
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).put(blob, audioId);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local audio write failed"));
     });
   } finally {
     closeQuietly(db);
   }
 }
 
+export async function saveAudioBlob(audioId, blob) {
+  return saveInScope(captureLocalMediaScope(), audioId, blob);
+}
+
+// Capture a write-only capability before the microphone starts. Finishing a
+// recording during logout keeps its bytes in the original account, never the
+// next account. The caller must not publish a preview after session change.
+export function captureAudioWriter() {
+  const scope = captureLocalMediaScope();
+  return { save: (audioId, blob) => saveInScope(scope, audioId, blob), isCurrent: scope.isCurrent };
+}
+
 export async function loadAudioBlob(audioId) {
-  const db = await openDB();
+  const scope = captureLocalMediaScope();
+  const db = await openDB(scope);
   try {
-    return await new Promise((resolve, reject) => {
+    scope.assertCurrent();
+    const blob = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).get(audioId);
-      req.onsuccess = () => resolve(req.result || null);
-      req.onerror = () => reject(req.error);
+      let value = null;
+      req.onsuccess = () => { value = req.result || null; };
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = tx.onerror = () => reject(tx.error || req.error || new Error("Local audio read failed"));
     });
+    scope.assertCurrent();
+    return blob;
   } finally {
     closeQuietly(db);
   }
 }
 
 export async function deleteAudioBlob(audioId) {
-  const db = await openDB();
+  const scope = captureLocalMediaScope();
+  const db = await openDB(scope);
   try {
+    scope.assertCurrent();
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
       tx.objectStore(STORE_NAME).delete(audioId);
       tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local audio deletion failed"));
     });
   } finally {
     closeQuietly(db);
