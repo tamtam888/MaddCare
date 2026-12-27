@@ -17,11 +17,13 @@ function parseStorageData(raw) {
   }
 }
 
-function loadPatientsFromLocalStorage() {
+function loadPatientsFromLocalStorage(scope) {
   if (typeof window === "undefined") return [];
   // The primary key is a legacy import/migration source. The backup is
   // written after each committed IndexedDB save, including intentional [].
-  for (const key of [`${STORAGE_KEY}_backup`, STORAGE_KEY]) {
+  const keys = scope === undefined ? [`${STORAGE_KEY}_backup`, STORAGE_KEY] : [`${STORAGE_KEY}_backup:${scope}`];
+  if (scope === null) return [];
+  for (const key of keys) {
     try {
       const parsed = parseStorageData(window.localStorage.getItem(key));
       if (parsed !== null) return parsed.map(normalizePatientPreserve);
@@ -32,8 +34,8 @@ function loadPatientsFromLocalStorage() {
   return [];
 }
 
-function safeWriteLocalBackup(patients) {
-  if (typeof window === "undefined") return;
+function safeWriteLocalBackup(patients, scope) {
+  if (typeof window === "undefined" || scope === null) return;
 
   const safe = Array.isArray(patients) ? patients.map(normalizePatientPreserve) : [];
   let json = "[]";
@@ -44,7 +46,7 @@ function safeWriteLocalBackup(patients) {
   }
 
   try {
-    window.localStorage.setItem(`${STORAGE_KEY}_backup`, json);
+    window.localStorage.setItem(scope === undefined ? `${STORAGE_KEY}_backup` : `${STORAGE_KEY}_backup:${scope}`, json);
   } catch { /* Optional operation failed; retain existing fallback. */ }
 }
 
