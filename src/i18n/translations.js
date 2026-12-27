@@ -335,6 +335,8 @@ export const translations = {
     historyAudioId: 'Audio ID',
     audioFileNotFound: 'Audio file not found.',
     audioLoadFailed: 'Failed to load audio.',
+    audioSaveFailed: 'The recording could not be saved. Please try again.',
+    localMediaOperationFailed: 'Could not complete the local media operation. Please try again.',
 
     // AttachReports
     reportInsertPatientDetails: 'Insert / paste patient details (local only)',
@@ -850,6 +852,8 @@ export const translations = {
     historyAudioId: 'מזהה שמע',
     audioFileNotFound: 'קובץ שמע לא נמצא.',
     audioLoadFailed: 'טעינת השמע נכשלה.',
+    audioSaveFailed: 'ההקלטה לא נשמרה. יש לנסות שוב.',
+    localMediaOperationFailed: 'פעולת המדיה המקומית לא הושלמה. יש לנסות שוב.',
 
     // AttachReports
     reportInsertPatientDetails: 'הוסף / הדבק פרטי מטופל (מקומי בלבד)',
