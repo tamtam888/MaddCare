@@ -35,7 +35,7 @@ migration strategy is approved and tested.
 This is application-level cache isolation, not encryption at rest or an OS-level
 boundary. Same-origin scripts, browser developer tools, extensions, or a shared
 OS account may still access browser storage. Local audio and document stores
-currently have global ID-based access and are not fixed here. Inventory unused
+now use separate account/role database namespaces; see the media follow-up below. Inventory unused
 legacy storage utilities and verify Medplum session isolation, service-worker
 caches, offline account switching and multi-tab concurrency. Do not deploy until
 these and the live RLS/account mapping are verified. No live data was accessed
@@ -48,3 +48,33 @@ switching with pending edits, role and account reassignment, delayed loads,
 forged local flags, preserved legacy records, and no legacy fallback. Existing
 patient persistence, concurrency and backup-folder tests remain in place.
 Manual browser testing with separate synthetic accounts is still required.
+
+## Media follow-up (not deployed)
+Audio and document databases use the same verified-account scope as the patient
+cache. A different account/role cannot accidentally list, load, overwrite or
+delete the previous account's media through normal app operations. Reads check
+the captured scope again before returning; old database contents are never
+automatically imported. An audio recording captures a write-only scoped writer
+before the microphone request, so a delayed stop saves bytes to the originating
+account, not to the next one. Preview creation is skipped after unmount or scope
+change. Document transactions close their database connections and previews
+cancel delayed responses. Document errors use existing bilingual UI conventions.
+
+The original global audio and document databases remain unchanged. Existing
+audio/document references may not resolve under the new scope until reviewed
+migration copies the bytes and metadata to the verified owner. A recording that
+finishes during logout may be preserved as an unlinked blob and requires a
+recovery/association workflow; do not claim a saved clinical note in that case.
+Disk/quota failures and unsaved text drafts are not solved by namespacing.
+Shared-patient media access, revocation, encryption at rest, Medplum sessions
+and MaddVideo stores still require end-to-end review. This is not a browser
+security boundary against same-origin scripts or device access.
+
+Tests: src/utils/localMediaIsolation.test.js exercises scoped reads, writes,
+deletes, stale async operations and legacy preservation with a synthetic IDB
+double. tests/pilot-local-media.spec.js exercises real IndexedDB on an intercepted
+blank page against an unconfigured local Vite dev server, with external network
+requests blocked. The latter is included in pilot CI after Chromium installation.
+Local execution of the browser spec could not start Chromium (missing binary and
+download denied); its results are pending. Before deployment, require successful
+real-browser tests and verify legacy media recovery with synthetic backups.
