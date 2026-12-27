@@ -7,7 +7,7 @@ function getCurrentIdentity() {
   if (!syntheticAuth) {
     const identity = currentPilotIdentity();
     return isPilotLoggedIn() && identity
-      ? { therapistId: identity.therapistId, isAdmin: identity.isAdmin }
+      ? { userId: identity.userId, therapistId: identity.therapistId, isAdmin: identity.isAdmin }
       : { therapistId: "", isAdmin: false };
   }
   try {
@@ -33,4 +33,14 @@ function filterPatientsByIdentity(list, therapistId, isAdmin) {
 }
 
 
-export { getCurrentIdentity, filterPatientsByIdentity };
+// Include the verified Auth account as well as the therapist and clinical role.
+// A reassigned therapist ID or a role change must not reopen an older cache.
+function patientJournalKey(identity) {
+  if (syntheticAuth) {
+    return "patients_pending_v1:" + encodeURIComponent(identity.therapistId || "local") + ":" + (identity.isAdmin ? "admin" : "therapist");
+  }
+  if (!identity?.userId || !identity.therapistId || identity.therapistId === "local-therapist") return null;
+  return "patients_pending_v2:" + JSON.stringify([identity.userId, identity.therapistId, identity.isAdmin ? "admin" : "therapist"]);
+}
+
+export { getCurrentIdentity, filterPatientsByIdentity, patientJournalKey };
