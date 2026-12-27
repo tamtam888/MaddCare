@@ -2,7 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import "./RecordAudio.css";
 import { redactClinicalText } from "../../server/aiPrivacy.js";
-import { saveAudioBlob, deleteAudioBlob } from "../utils/audioStorage";
+import { captureAudioWriter, deleteAudioBlob } from "../utils/audioStorage";
 import { useLanguage } from "../i18n/LanguageContext";
 import { safeUuid } from "../utils/patientModel.js";
 
@@ -127,7 +127,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   const [dictationLang, setDictationLang] = useState(() => lang === "he" ? "he-IL" : "en-US");
 
   const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
+  const mountedRef = useRef(false);
   const recognitionRef = useRef(null);
   const audioPreviewUrlRef = useRef("");
   const dictationWantedRef = useRef(false);
@@ -142,7 +142,9 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   }, [selectedPatient]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       try { mediaRecorderRef.current?.stop(); } catch { /* ignore */ }
       try { mediaRecorderRef.current?.stream?.getTracks?.().forEach((t) => t.stop()); } catch { /* ignore */ }
       try {
@@ -185,21 +187,26 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     stopDictationIfRunning();
 
     try {
+      const writer = captureAudioWriter();
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioChunksRef.current = [];
+      if (!mountedRef.current || !writer.isCurrent()) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
+      const audioChunks = [];
 
       const mimeType = pickMimeType();
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
 
       recorder.ondataavailable = (e) => {
-        if (e.data && e.data.size > 0) audioChunksRef.current.push(e.data);
+        if (e.data && e.data.size > 0) audioChunks.push(e.data);
       };
 
       recorder.onstop = async () => {
-        const blob = new Blob(audioChunksRef.current, {
+        const blob = new Blob(audioChunks, {
           type: recorder.mimeType || "audio/webm",
         });
-        audioChunksRef.current = [];
+        audioChunks.length = 0;
 
         if (!blob || blob.size < 1024) {
           console.error("Recorded blob is empty/small:", blob?.size, blob?.type);
@@ -210,7 +217,13 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
         const id =
           crypto?.randomUUID?.() ?? `a_${Date.now()}_${Math.random().toString(16).slice(2)}`;
 
-        await saveAudioBlob(id, blob);
+        try {
+          await writer.save(id, blob);
+        } catch {
+          if (mountedRef.current && writer.isCurrent()) setStatusMessage(t("audioSaveFailed"));
+          return;
+        }
+        if (!mountedRef.current || !writer.isCurrent()) return;
 
         if (audioPreviewUrlRef.current) {
           try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
@@ -383,7 +396,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
 
   const handleClear = async () => {
     if (audioId) {
-      await deleteAudioBlob(audioId);
+      try { await deleteAudioBlob(audioId); }
+      catch { setStatusMessage(t("localMediaOperationFailed")); return; }
     }
     resetDraftUIOnly();
     setStatusMessage("Cleared.");
