@@ -14,7 +14,7 @@ import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "
 import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet, idbSet } from "../utils/patientLocalStorage.js";
 
 import { APP_IDENTIFIER_SYSTEM, createIfMissing, ensureMedplumPatient, resolveAudioAttachment, carePlanItemToCarePlan, upsertPlayableMedia } from "../utils/patientMedplumService.js";
-import { getCurrentIdentity, filterPatientsByIdentity } from "../utils/patientIdentity.js";
+import { getCurrentIdentity, filterPatientsByIdentity, patientJournalKey } from "../utils/patientIdentity.js";
 
 import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
 
@@ -33,10 +33,6 @@ function sameSnapshot(a, b) {
       : v
   );
   return stable(normalizePatientPreserve(a)) === stable(normalizePatientPreserve(b));
-}
-
-function pendingStorageKey(identity) {
-  return "patients_pending_v1:" + encodeURIComponent(identity.therapistId || "local") + ":" + (identity.isAdmin ? "admin" : "therapist");
 }
 
 // A repeated save for a stable entry ID updates that entry instead of
@@ -86,7 +82,9 @@ export function usePatients() {
   const journalReady = useRef(false);
   const activeRef = useRef(false);
   const [identity] = useState(getCurrentIdentity);
-  const journalKey = pendingStorageKey(identity);
+  const journalKey = patientJournalKey(identity);
+  const cacheKey = syntheticAuth ? KV_PATIENTS : `${KV_PATIENTS}:${journalKey}`;
+  const backupScope = syntheticAuth ? undefined : journalKey;
   const committedBackupRef = useRef(null);
   const backupDayRef = useRef(null);
   const backupChainRef = useRef(Promise.resolve());
@@ -96,14 +94,14 @@ export function usePatients() {
 
   const refreshDailyBackup = useCallback((snapshot) => {
     if (!activeRef.current || !identity.therapistId || identity.therapistId === "local-therapist") return;
-    if (pendingStorageKey(getCurrentIdentity()) !== journalKey || !isPilotLoggedIn()) return;
+    if (patientJournalKey(getCurrentIdentity()) !== journalKey || !isPilotLoggedIn()) return;
     if (snapshot) committedBackupRef.current = snapshot;
     const committed = committedBackupRef.current;
     if (!committed || (!snapshot && backupDayRef.current === localBackupDay())) return;
 
     // Backup failures are reported independently of the primary committed save.
     backupChainRef.current = backupChainRef.current.then(async () => {
-      if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+      if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey ||
           !isPilotLoggedIn()) return;
       try {
         const day = await saveDailyCheckpoint(journalKey, committed);
@@ -148,7 +146,7 @@ export function usePatients() {
 
   const persistPatients = useCallback((nextPatients) => {
     // Never replace the cache if the original cache or journal failed to load.
-    if (!localCacheReady.current || !journalReady.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) {
+    if (!journalKey || !localCacheReady.current || !journalReady.current || patientJournalKey(getCurrentIdentity()) !== journalKey) {
       if (activeRef.current) setLocalStorageStatus("error");
       return Promise.resolve(false);
     }
@@ -168,9 +166,9 @@ export function usePatients() {
 
     const saved = persistChainRef.current.then(async () => {
       try {
-        await idbSet(KV_PATIENTS, safe, [[journalKey, journal]]);
+        await idbSet(cacheKey, safe, [[journalKey, journal]]);
         // Do not replace the last successful backup with an uncommitted edit.
-        safeWriteLocalBackup(safe);
+        safeWriteLocalBackup(safe, backupScope);
         refreshDailyBackup(backupSnapshot(safe, journal.entries));
         if (activeRef.current) setLocalStorageStatus("ready");
         return true;
@@ -182,10 +180,10 @@ export function usePatients() {
     });
     persistChainRef.current = saved.catch(() => false);
     return persistChainRef.current;
-  }, [identity, journalKey, refreshDailyBackup, backupSnapshot]);
+  }, [identity, journalKey, cacheKey, backupScope, refreshDailyBackup, backupSnapshot]);
 
   const acknowledge = useCallback(async (sent) => {
-    if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+    if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
     let changed = false;
     for (const { patient, revision } of sent) {
       const id = trimId(patient.idNumber);
@@ -203,7 +201,7 @@ export function usePatients() {
   }, [getPatients, journalKey, persistPatients]);
 
   const prepareCloudBatch = useCallback(async (baselines) => {
-    if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return false;
+    if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return false;
     let changed = false;
     for (const [id, base] of baselines) {
       if (base !== null) continue;
@@ -215,7 +213,7 @@ export function usePatients() {
       changed = true;
     }
     if (changed && !await persistPatients(getPatients())) return false;
-    return activeRef.current && pendingStorageKey(getCurrentIdentity()) === journalKey;
+    return activeRef.current && patientJournalKey(getCurrentIdentity()) === journalKey;
   }, [getPatients, journalKey, persistPatients]);
 
   const {
@@ -225,7 +223,7 @@ export function usePatients() {
 
   const sendAfterSave = useCallback((entries, saved) => {
     saved.then(success => {
-      if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+      if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
       for (const entry of entries) {
         const id = trimId(entry.patient.idNumber);
         if (pendingRef.current.get(id)?.revision !== entry.revision) continue;
@@ -267,9 +265,13 @@ export function usePatients() {
     async function loadLocal() {
       journalReady.current = false;
       localCacheReady.current = false;
+      if (!journalKey || patientJournalKey(getCurrentIdentity()) !== journalKey) {
+        setLocalStorageStatus("error");
+        return;
+      }
       try {
         const journal = await idbGet(journalKey);
-        if (cancelled) return;
+        if (cancelled || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
         if (journal !== null && journal !== undefined) {
           if (journal.version !== 1 || !Array.isArray(journal.entries)) throw new Error("Invalid patient sync journal");
           for (const entry of journal.entries) {
@@ -285,15 +287,16 @@ export function usePatients() {
       }
       let local;
       try {
-        const fromIdb = await idbGet(KV_PATIENTS);
+        const fromIdb = await idbGet(cacheKey);
+        if (cancelled || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
         if (Array.isArray(fromIdb)) {
           // An intentionally empty cache is a valid saved state.
           local = fromIdb;
         } else if (fromIdb == null) {
-          local = loadPatientsFromLocalStorage();
+          local = loadPatientsFromLocalStorage(backupScope);
           if (local.length > 0 && journalReady.current) {
-            await idbSet(KV_PATIENTS, local.map(normalizePatientPreserve));
-            safeWriteLocalBackup(local);
+            await idbSet(cacheKey, local.map(normalizePatientPreserve));
+            safeWriteLocalBackup(local, backupScope);
           }
         } else {
           throw new Error("Invalid patient cache");
@@ -301,9 +304,9 @@ export function usePatients() {
         if (!cancelled) localCacheReady.current = true;
       } catch (error) {
         console.error("[patients] patient cache could not be read", error);
-        local = loadPatientsFromLocalStorage();
+        local = loadPatientsFromLocalStorage(backupScope);
       }
-      if (cancelled) return;
+      if (cancelled || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
       cachedPatientsRef.current = local.map(normalizePatientPreserve);
       const visible = filterPatientsByIdentity(cachedPatientsRef.current, identity.therapistId, identity.isAdmin);
       setPatients(overlayPending(visible));
@@ -323,7 +326,7 @@ export function usePatients() {
 
     async function loadFromCloudAndMerge() {
       if (cancelled || !loaded || loadingCloud || !localCacheReady.current || !journalReady.current || !isSupabaseConfigured || !onlineRef.current) return;
-      if (!identity.therapistId || identity.therapistId === "local-therapist" || pendingStorageKey(getCurrentIdentity()) !== journalKey) return;
+      if (!identity.therapistId || identity.therapistId === "local-therapist" || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
       loadingCloud = true;
       needsReconciliation = true;
       pauseCloudSync();
@@ -339,7 +342,7 @@ export function usePatients() {
           await loadPatientsFromSupabase(identity.therapistId, identity.isAdmin),
           identity.therapistId, identity.isAdmin
         );
-        if (cancelled || !onlineRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        if (cancelled || !onlineRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey ||
             deletionGeneration.current !== deletionVersion || connectionVersion !== connectionGeneration) return;
         // The journal, not an old RAM queue, is authoritative after a reconnect.
         clearCloudQueue();
@@ -425,7 +428,7 @@ export function usePatients() {
         }
         if (await reconciliationSaved && !cancelled && onlineRef.current &&
             connectionGeneration === connectionVersion && deletionGeneration.current === deletionVersion &&
-            pendingStorageKey(getCurrentIdentity()) === journalKey) {
+            patientJournalKey(getCurrentIdentity()) === journalKey) {
           setCloudAccessReady(true);
           needsReconciliation = false;
           reconciliationRequested.current = false;
@@ -471,7 +474,7 @@ export function usePatients() {
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
     };
-  }, [clearCloudQueue, cloudQueueRef, identity, journalKey, onlineRef, pauseCloudSync,
+  }, [clearCloudQueue, cloudQueueRef, identity, journalKey, cacheKey, backupScope, onlineRef, pauseCloudSync,
     persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, waitForCloudIdle, backupSnapshot]);
 
   const selectedPatientFullName = selectedPatient
@@ -821,7 +824,7 @@ export function usePatients() {
       return;
     }
     if (!localCacheReady.current || !journalReady.current ||
-        pendingStorageKey(getCurrentIdentity()) !== journalKey) {
+        patientJournalKey(getCurrentIdentity()) !== journalKey) {
       alert("Local recovery data is unavailable. Deletion was not attempted.");
       return;
     }
@@ -831,7 +834,7 @@ export function usePatients() {
     let cloudDeleted = false;
     try {
       await runPatientDeletion(id, async () => {
-        if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey) {
+        if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) {
           throw new Error("Patient session changed");
         }
         await deletePatientFromSupabase(id, therapistId, isAdmin);
@@ -1308,14 +1311,14 @@ export function usePatients() {
 
   const readDailyBackup = useCallback(async () => {
     if (!identity.therapistId || identity.therapistId === "local-therapist" ||
-        pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        patientJournalKey(getCurrentIdentity()) !== journalKey ||
         !isPilotLoggedIn()) {
       throw new Error("Backup session is unavailable");
     }
     if (await persistChainRef.current === false) throw new Error("Latest local save failed");
     await backupChainRef.current;
     const backup = await idbGet(`patients_daily_backup_v1:${journalKey}`);
-    if (pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+    if (patientJournalKey(getCurrentIdentity()) !== journalKey ||
         !isPilotLoggedIn()) throw new Error("Backup session changed");
     const committed = committedBackupRef.current;
     if (!backup?.current || !committed || backupDayRef.current !== localBackupDay() ||
@@ -1328,7 +1331,7 @@ export function usePatients() {
 
   const restoreDailyBackup = async (backup, previewOnly = true) => {
     if (!activeRef.current || !localCacheReady.current || !journalReady.current ||
-        pendingStorageKey(getCurrentIdentity()) !== journalKey ||
+        patientJournalKey(getCurrentIdentity()) !== journalKey ||
         !isPilotLoggedIn()) throw new Error("Recovery session unavailable");
 
     // Calculate the plan from the latest complete cache, not from UI props.
