@@ -1,0 +1,53 @@
+# Pilot therapist isolation - synthetic review candidate
+
+**Do not deploy or run this on a live project.** This directory contains a proposed policy transaction, a disposable schema fixture, and repeatable database tests. It is deliberately outside `supabase/migrations` and guarded by an opt-in synthetic environment marker. No account provisioning, patient data, credentials, production policies, deployed app, or existing release branch was changed.
+
+## Authorization contract (review before rollout)
+
+| Scope | Unauthenticated | Active therapist | Explicitly shared therapist | Verified administrator |
+|---|---|---|---|---|
+| Profiles | Denied | Own permitted columns, read-only | Same | Directory read-only; no password or Auth link |
+| Patient read | Denied | Own | Shared only | All (existing admin role) |
+| Patient create | Denied | Own, empty share list | Own, empty share list | Own, empty share list |
+| Patient clinical edit | Denied | Own | Shared | All |
+| Change sharing | Denied | Denied | Denied | Explicit share/revoke, existing UI role |
+| Change patient ID/owner | Denied | Denied | Denied | Denied from browser |
+| Patient delete | Denied | Own | Denied | All |
+| Intake read | Denied | Own intake for accessible patient | Own intake for accessible patient | All |
+| Intake create/edit | Denied | Own intake for accessible patient | Own intake for accessible patient | Own intake for accessible patient |
+| Intake deletion | Denied | Denied | Denied | Denied from browser |
+
+The intake write policy is a candidate for a separately authenticated MaddVideo integration, not proof that the existing integration is ready. The existing MedicalCare integration reads intake only. Intake deletion is blocked pending review of the integration and retention workflow. Admin-wide clinical access is preserved from the existing app, not expanded; confirm that this role is permitted to see all clinical data before rollout. If administrators should only manage accounts, replace this exception with a narrower role before migration.
+
+## Implementation notes
+
+- Verified identity is anchored to `auth.uid()` and a unique, explicitly provisioned `profiles.auth_user_id` reference. Current active profile, role, trusted Auth app metadata, signed token claims, confirmed non-anonymous user, and matching live session must agree. Browser flags and user-editable metadata cannot provide membership.
+- The actor lookup is a narrowly scoped `SECURITY DEFINER` in a non-exposed private schema with an empty search path and restricted execution, necessary to avoid recursive profiles RLS. Review schema exposure and function ownership in the real staging project.
+- Remove previously inventoried legacy policies and revoke table/column privileges before granting minimum required privileges. An unexpected policy aborts the transaction rather than being silently retained or removed.
+- Browser profile management is read-only; the old credential RPC cannot be called by client roles. Legacy password values are not read or modified by the candidate; rotate credentials and remove that column in a separately approved migration after account migration and recovery planning.
+- Shared therapists may edit clinical content but cannot change authoritative ownership/sharing fields, nor the matching fields in the patient JSON. The database enforces old/new invariants so a stale browser cannot restore access. Patient/Intake rows are not rewritten. Existing legacy inconsistencies must be resolved through a trusted, audited workflow, not automatic assignment.
+- This is not an atomic record-version protocol. Concurrent edits can still conflict. The candidate does not encrypt IndexedDB, secure Medplum/AI/video endpoints, or resolve clinical retention/orphaned intake handling. PostgreSQL patient IDs retain the existing global uniqueness constraint; a separate review is required if independent clinics must have duplicate patient identifiers.
+
+## Repeat the isolated tests
+
+From the repository root:
+
+```sh
+npm ci --prefix docs/rls-review --ignore-scripts
+npm test --prefix docs/rls-review
+```
+
+The pinned PGlite engine is embedded PostgreSQL, not an external Supabase service. Tests create an ephemeral database, simulate Auth JWT context and the roles using synthetic fixtures, execute the real proposed SQL, and assert actual rows/errors. The test runner never accepts a database URL and makes no clinical API requests. It tests the guard, transaction rollback on unknown policy, anonymous access, own/shared/other patient operations, role and ACL tampering, password/RPC permissions, administrator share/revoke, Intake access, and inactive/unlinked/expired/revoked identities.
+
+Local review: 74 synthetic PostgreSQL assertions passed; existing app tests 144/144, ESLint with zero warnings and Production Build passed. Local simulation does not validate the Supabase token gateway, real Auth provisioning, true session revocation timing, PostgREST schema cache, storage/RPC permissions or concurrency on deployed services.
+
+## Release gate (requires owner approval; no live changes)
+
+1. Establish a separate staging Supabase project containing only synthetic fixtures. No backup containing actual clinical information should be copied to staging. Confirm any cost and capacity before creation.
+2. Verify schema, role inheritance, default and column grants, privileged SQL functions, views, all exposed schemas, Storage policy scope, and existing integrations. Confirm the private schema is not exposed. Verify helper ownership and session behavior against the actual Supabase version.
+3. Build a real migration using Supabase CLI after staging is available; do not remove the synthetic opt-in guard from this review file. Trusted account provisioning must explicitly map each approved Auth UUID to exactly one existing profile, set consistent server-managed app metadata and reset legacy credentials; never infer ownership from submitted data. Review records with missing or inconsistent ownership without exposing them to unauthorized users. Do not change all profiles or silently reassign any existing patient.
+4. Test direct REST requests with separate real synthetic Auth sessions (anonymous, two independent therapists, shared, unlinked/inactive, revoked, verified admin). Verify legitimate flows and denial for all four operations, direct legacy RPC access, role/ownership changes, browser reload, offline outbox after access revocation, and absence of patient details in logs. Run database security advisors; test MaddVideo and Medplum separately. Do not use service-role tokens in browser tests.
+5. Rehearse tightly controlled migration and recovery, measure API behavior, preserve existing patient ownership and backups, verify login and session expiry on mobile. Plan coordinated frontend/Auth/SQL rollout: applying these policies before trusted mappings and the secure app are ready blocks old logins and unauthenticated integrations. Do not automatically revert to unsafe public policies if provisioning fails; plan a fail-closed recovery and authorized access restoration.
+6. Only after explicit owner approval, reviewed rollout window and verified backup/restore, apply a separately reviewed migration in production and validate with synthetic accounts. This review candidate is not approval to deploy.
+
+Documentation reviewed: https://supabase.com/docs/guides/database/postgres/row-level-security and https://supabase.com/docs/guides/api/securing-your-api.

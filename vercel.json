@@ -31,7 +31,8 @@
   "git": {
     "deploymentEnabled": {
       "fix/pilot-sync-stability-20261227": false,
-      "fix/pilot-auth-security-20261227": false
+      "fix/pilot-auth-security-20261227": false,
+      "fix/pilot-rls-isolation-20261227": false
     }
   }
 }
