@@ -1,0 +1,108 @@
+import { supabase, isSupabaseConfigured } from "./supabase";
+
+// Synthetic fixtures are available only in a dedicated build mode without
+// configured clinical services. The ordinary production build fails closed.
+export const syntheticAuth = import.meta.env.MODE === "test" ||
+  (import.meta.env.MODE === "synthetic-test" && !isSupabaseConfigured);
+const SIGNED_OUT_KEY = "mc_pilot_signed_out";
+const DISPLAY_KEYS = ["mc_logged_in", "mc_role", "mc_therapistId", "mc_therapistName",
+  "mc_display_name", "mc_user_full_name", "mc_user_name", "mc_full_name", "mc_adminTherapistFilter"];
+let verifiedIdentity = null;
+
+export function currentPilotIdentity() {
+  return verifiedIdentity && verifiedIdentity.expiresAt > Date.now() ? verifiedIdentity : null;
+}
+
+export function clearPilotIdentity() {
+  verifiedIdentity = null;
+}
+
+export function activatePilotIdentity(identity) {
+  verifiedIdentity = identity;
+}
+
+export function clearLegacyIdentity() {
+  try { for (const key of DISPLAY_KEYS) localStorage.removeItem(key); } catch { /* no clinical data is removed */ }
+}
+
+export function hasSignedOut() {
+  try { return localStorage.getItem(SIGNED_OUT_KEY) === "1"; } catch { return true; }
+}
+
+export function markPilotSignedOut() {
+  clearPilotIdentity();
+  clearLegacyIdentity();
+  try { localStorage.setItem(SIGNED_OUT_KEY, "1"); } catch { /* memory remains locked */ }
+  window.dispatchEvent(new Event("mc-pilot-locked"));
+}
+
+// Never use user_metadata or browser role flags. These app_metadata claims
+// must be provisioned by a trusted administrator, not by a client sign-up.
+export function identityFromVerifiedUser(user, session, profile) {
+  const metadata = user?.app_metadata;
+  const therapistId = metadata?.medicalcare_therapist_id;
+  const role = metadata?.medicalcare_role;
+  const expiresAt = Number(session?.expires_at) * 1000;
+  if (!user?.id || user.id !== session?.user?.id || user.is_anonymous !== false ||
+      !user.email_confirmed_at || !/^\d{9}$/.test(String(therapistId ?? "")) ||
+      typeof therapistId !== "string" || !["therapist", "admin"].includes(role) ||
+      metadata?.medicalcare_active !== true || profile?.active !== true ||
+      profile?.national_id !== therapistId || profile?.role !== role ||
+      !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
+  return Object.freeze({ userId: user.id, therapistId, role, isAdmin: role === "admin",
+    displayName: typeof profile.full_name === "string" ? profile.full_name : "",
+    expiresAt });
+}
+
+// getSession provides the SDK token and expiry, NOT proof of identity.
+// getUser(token) validates the token with Auth; the active profile must agree
+// with administrator-provisioned claims. No password or profile cache fallback.
+export async function verifyPilotSession(client = supabase) {
+  const { data, error } = await client.auth.getSession();
+  const session = data?.session;
+  if (error || !session?.access_token) return null;
+  const { data: verified, error: authError } = await client.auth.getUser(session.access_token);
+  const user = verified?.user;
+  const id = user?.app_metadata?.medicalcare_therapist_id;
+  if (authError || !user?.id || typeof id !== "string" || !/^\d{9}$/.test(id)) return null;
+  const { data: profile, error: profileError } = await client.from("profiles")
+    .select("national_id,full_name,active,role").eq("national_id", id).maybeSingle();
+  if (profileError) return null;
+  const { data: latest, error: latestError } = await client.auth.getSession();
+  if (latestError || latest?.session?.access_token !== session.access_token ||
+      latest?.session?.user?.id !== user.id) return null;
+  return identityFromVerifiedUser(user, session, profile);
+}
+
+export async function signInPilot(email, password, client = supabase) {
+  if (!isSupabaseConfigured && client === supabase) return null;
+  const { error } = await client.auth.signInWithPassword({ email: email.trim(), password });
+  if (error) return null;
+  const identity = await verifyPilotSession(client);
+  if (!identity) {
+    markPilotSignedOut();
+    await client.auth.signOut({ scope: "local" });
+    return null;
+  }
+  try { localStorage.removeItem(SIGNED_OUT_KEY); } catch { return null; }
+  return identity;
+}
+
+export async function signOutPilot() {
+  // Lock immediately, even if the network cannot revoke the token.
+  markPilotSignedOut();
+  if (isSupabaseConfigured) await supabase.auth.signOut({ scope: "local" });
+}
+
+export function isPilotLoggedIn() {
+  if (syntheticAuth) {
+    try { return localStorage.getItem("mc_logged_in") === "1"; } catch { return false; }
+  }
+  return Boolean(currentPilotIdentity()) && !hasSignedOut();
+}
+
+export function requirePilotIdentity() {
+  const identity = currentPilotIdentity();
+  if (!identity || hasSignedOut()) throw new Error("Verified pilot session required");
+  return identity;
+}

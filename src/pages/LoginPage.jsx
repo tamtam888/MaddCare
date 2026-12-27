@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
+import { signInPilot, syntheticAuth } from "../lib/pilotSession.js";
 import { verifyTherapistCredentials } from "../therapists/therapistsStore";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./LoginPage.css";
@@ -36,7 +37,7 @@ export default function LoginPage() {
     setError("");
 
     const username = normalize(fullName);
-    const password = normalize(idNumber);
+    const password = idNumber;
 
     if (!username || !password) {
       setError("loginMissingCredentials");
@@ -46,6 +47,15 @@ export default function LoginPage() {
     setSubmitting(true);
 
     try {
+      if (!syntheticAuth) {
+        if (!await signInPilot(username, password)) {
+          setError("loginInvalidCredentials");
+          return;
+        }
+        window.location.replace("/dashboard");
+        return;
+      }
+      // Synthetic fixture login only; never used by the normal pilot build.
       // All logins — including admin — go through the Supabase RPC.
       // The role (therapist / admin) is determined from the returned DB record.
       const match = await verifyTherapistCredentials(username, password);
@@ -113,15 +123,16 @@ export default function LoginPage() {
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="login-field">
             <label className="login-label" htmlFor="login_full_name">
-              {t('loginUsername')}
+              {t(syntheticAuth ? 'loginUsername' : 'loginEmail')}
             </label>
             <input
               id="login_full_name"
               className="login-input"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder={t('loginUsername')}
+              placeholder={t(syntheticAuth ? 'loginUsername' : 'loginEmail')}
               autoComplete="username"
+              type={syntheticAuth ? "text" : "email"}
             />
           </div>
 

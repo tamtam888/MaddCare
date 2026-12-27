@@ -1,7 +1,7 @@
 name: Pilot refactor verification
 on:
   push:
-    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227]
+    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227, fix/pilot-auth-security-20261227]
   pull_request:
     branches: [pilot-therapists-v1]
 permissions:
@@ -35,9 +35,22 @@ jobs:
         if: ${{ !cancelled() }}
       - name: Install Chromium for isolated smoke tests
         run: npx playwright install --with-deps chromium
-      - name: Smoke-test the production build (no live services)
+      - name: Verify secure production build rejects forged local identities
         run: |
-          npm run preview -- --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-preview.log 2>&1 &
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-auth-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          npx playwright test tests/pilot-auth-security.spec.js --project=chromium --reporter=line --retries=0
+      - name: Build synthetic fixtures (no clinical configuration)
+        run: npm run build -- --mode synthetic-test
+      - name: Smoke-test isolated synthetic build (no live services)
+        run: |
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-preview.log 2>&1 &
           PREVIEW_PID=$!
           trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
           for attempt in $(seq 1 30); do

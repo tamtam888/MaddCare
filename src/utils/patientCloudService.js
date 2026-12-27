@@ -1,10 +1,12 @@
 import { supabase } from "../lib/supabase";
+import { requirePilotIdentity, syntheticAuth } from "../lib/pilotSession.js";
 import { ensureArray, trimId } from "./fhirPatient.js";
 import { normalizePatientPreserve } from "./patientModel.js";
 
 const SUPABASE_TABLE = "mc_patients";
 
 async function loadPatientsFromSupabase(therapistId, isAdmin) {
+  if (!syntheticAuth) ({ therapistId, isAdmin } = requirePilotIdentity());
   // An incomplete response is not evidence that any patient disappeared.
   // Read every page in stable ID order and fail closed on an inconsistent count.
   const pageSize = 500;
@@ -45,6 +47,7 @@ async function upsertPatientToSupabase(patient) {
 }
 
 async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
+  if (!syntheticAuth) ({ therapistId, isAdmin } = requirePilotIdentity());
   const id = trimId(idNumber);
   if (!id) return;
 
@@ -68,6 +71,13 @@ export { loadPatientsFromSupabase, upsertPatientToSupabase, deletePatientFromSup
 
 export async function upsertPatientBatch(batch, baselines = new Map()) {
   for (const p of batch) {
+    if (!syntheticAuth) {
+      const identity = requirePilotIdentity();
+      if (!identity.isAdmin && p.therapistId !== identity.therapistId &&
+          !ensureArray(p.allowedTherapists).includes(identity.therapistId)) {
+        throw new Error("Patient is outside the verified account scope");
+      }
+    }
     const id = trimId(p.idNumber);
     if (!id) throw new Error("Missing patient ID for cloud write");
     const payload = {

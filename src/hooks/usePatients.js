@@ -8,6 +8,7 @@ import {
   hasMedplumSession,
 } from "../utils/fhirPatient.js";
 import { isSupabaseConfigured } from "../lib/supabase";
+import { isPilotLoggedIn, syntheticAuth } from "../lib/pilotSession.js";
 
 import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "../utils/patientModel.js";
 import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet, idbSet } from "../utils/patientLocalStorage.js";
@@ -69,6 +70,7 @@ export function usePatients() {
   } = usePatientState();
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
   const [localStorageStatus, setLocalStorageStatus] = useState("loading");
+  const [cloudAccessReady, setCloudAccessReady] = useState(syntheticAuth);
   const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
   const [quarantinedCount, setQuarantinedCount] = useState(0);
 
@@ -94,7 +96,7 @@ export function usePatients() {
 
   const refreshDailyBackup = useCallback((snapshot) => {
     if (!activeRef.current || !identity.therapistId || identity.therapistId === "local-therapist") return;
-    if (pendingStorageKey(getCurrentIdentity()) !== journalKey || localStorage.getItem("mc_logged_in") !== "1") return;
+    if (pendingStorageKey(getCurrentIdentity()) !== journalKey || !isPilotLoggedIn()) return;
     if (snapshot) committedBackupRef.current = snapshot;
     const committed = committedBackupRef.current;
     if (!committed || (!snapshot && backupDayRef.current === localBackupDay())) return;
@@ -102,7 +104,7 @@ export function usePatients() {
     // Backup failures are reported independently of the primary committed save.
     backupChainRef.current = backupChainRef.current.then(async () => {
       if (!activeRef.current || pendingStorageKey(getCurrentIdentity()) !== journalKey ||
-          localStorage.getItem("mc_logged_in") !== "1") return;
+          !isPilotLoggedIn()) return;
       try {
         const day = await saveDailyCheckpoint(journalKey, committed);
         backupDayRef.current = day;
@@ -424,6 +426,7 @@ export function usePatients() {
         if (await reconciliationSaved && !cancelled && onlineRef.current &&
             connectionGeneration === connectionVersion && deletionGeneration.current === deletionVersion &&
             pendingStorageKey(getCurrentIdentity()) === journalKey) {
+          setCloudAccessReady(true);
           needsReconciliation = false;
           reconciliationRequested.current = false;
           resumeCloudSync();
@@ -641,7 +644,7 @@ export function usePatients() {
 
     // Stamp the creating therapist's ID so patient rows are ownership-scoped.
     const currentTherapistId =
-      (localStorage.getItem("mc_therapistId") || "").trim() || "local-therapist";
+      getCurrentIdentity().therapistId || "local-therapist";
 
     const newPatient = normalizePatientPreserve({
       ...formData,
@@ -1306,14 +1309,14 @@ export function usePatients() {
   const readDailyBackup = useCallback(async () => {
     if (!identity.therapistId || identity.therapistId === "local-therapist" ||
         pendingStorageKey(getCurrentIdentity()) !== journalKey ||
-        localStorage.getItem("mc_logged_in") !== "1") {
+        !isPilotLoggedIn()) {
       throw new Error("Backup session is unavailable");
     }
     if (await persistChainRef.current === false) throw new Error("Latest local save failed");
     await backupChainRef.current;
     const backup = await idbGet(`patients_daily_backup_v1:${journalKey}`);
     if (pendingStorageKey(getCurrentIdentity()) !== journalKey ||
-        localStorage.getItem("mc_logged_in") !== "1") throw new Error("Backup session changed");
+        !isPilotLoggedIn()) throw new Error("Backup session changed");
     const committed = committedBackupRef.current;
     if (!backup?.current || !committed || backupDayRef.current !== localBackupDay() ||
         JSON.stringify(backup.current.patients) !== JSON.stringify(committed.patients) ||
@@ -1326,7 +1329,7 @@ export function usePatients() {
   const restoreDailyBackup = async (backup, previewOnly = true) => {
     if (!activeRef.current || !localCacheReady.current || !journalReady.current ||
         pendingStorageKey(getCurrentIdentity()) !== journalKey ||
-        localStorage.getItem("mc_logged_in") !== "1") throw new Error("Recovery session unavailable");
+        !isPilotLoggedIn()) throw new Error("Recovery session unavailable");
 
     // Calculate the plan from the latest complete cache, not from UI props.
     const occupiedIds = new Set([
@@ -1365,6 +1368,7 @@ export function usePatients() {
     selectedPatientFullName,
     editingPatient,
     localStorageStatus,
+    cloudAccessReady,
     dailyBackupStatus,
     quarantinedCount,
     readDailyBackup,

@@ -6,6 +6,8 @@ import { useLocalBackupFolder } from "./hooks/useLocalBackupFolder.js";
 import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 
 import PrivacyGate from "./components/PrivacyGate";
+import PilotAccessGate from "./components/PilotAccessGate";
+import { isPilotLoggedIn, currentPilotIdentity, syntheticAuth, signOutPilot } from "./lib/pilotSession";
 
 import { medplum } from "./medplumClient";
 import Sidebar from "./components/Sidebar";
@@ -25,7 +27,6 @@ const TreatmentPage = lazy(() => import("./pages/TreatmentPage"));
 const MediaPage = lazy(() => import("./pages/MediaPage"));
 const SettingsPage = lazy(() => import("./pages/SettingsPage"));
 
-const LOGGED_IN_KEY = "mc_logged_in";
 const THERAPISTS_KEY = "mc_therapists_v1";
 const PRIVACY_KEY = "mc_privacy_confidentiality_accepted_v1";
 
@@ -37,13 +38,7 @@ function isPrivacyAccepted() {
   }
 }
 
-function isLoggedIn() {
-  try {
-    return localStorage.getItem(LOGGED_IN_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
+const isLoggedIn = isPilotLoggedIn;
 
 function normalizeString(v) {
   return String(v ?? "").trim();
@@ -130,6 +125,15 @@ function PatientStorageNotice({ status, backupStatus, quarantinedCount = 0 }) {
   );
 }
 
+function SecureScopeNotice() {
+  const { lang, t, setLang } = useLanguage();
+  return <div className="app-loading" role="status">
+    <p>{lang === "he" ? "ממתינים לאימות הגישה לרשומות בענן. מידע מקומי לא יוצג לפני אימות." : "Waiting to verify cloud record access. Local records will not be displayed before verification."}</p>
+    <button type="button" onClick={() => setLang(lang === "he" ? "en" : "he")}>{lang === "he" ? "English" : "עברית"}</button>
+    <button type="button" onClick={() => { void signOutPilot().catch(() => {}).finally(() => window.location.replace("/login")); }}>{t("signOut")}</button>
+  </div>;
+}
+
 // Stable route wrapper: saving a record must not remount the settings page.
 function RequireAuth({ element, storageStatus }) {
   if (!isLoggedIn()) return <Navigate to="/login" replace />;
@@ -139,7 +143,7 @@ function RequireAuth({ element, storageStatus }) {
   return element;
 }
 
-function App() {
+function ClinicalApp() {
   const location = useLocation();
   const loggedIn = isLoggedIn();
   const [privacyAccepted, setPrivacyAccepted] = useState(() => isPrivacyAccepted());
@@ -150,7 +154,7 @@ function App() {
   const [medplumProfile, setMedplumProfile] = useState(null);
   const [authReady, setAuthReady] = useState(false);
   const folderBackup = useLocalBackupFolder({
-    enabled: loggedIn && authReady,
+    enabled: loggedIn && authReady && patientsState.cloudAccessReady,
     readDailyBackup: patientsState.readDailyBackup,
   });
 
@@ -261,6 +265,9 @@ function App() {
   }
 
   const isLoginRoute = location.pathname === "/login";
+  if (!syntheticAuth && !patientsState.cloudAccessReady && !isLoginRoute) {
+    return <LanguageProvider><SecureScopeNotice /></LanguageProvider>;
+  }
 
   return (
     <LanguageProvider>
@@ -314,7 +321,9 @@ function App() {
               path="/users"
               element={
                 <RequireAuth storageStatus={patientsState.localStorageStatus}
-                  element={<UsersPage handleSyncAllTherapistsToMedplum={handleSyncAllTherapistsToMedplum} />}
+                  element={syntheticAuth || currentPilotIdentity()?.isAdmin
+                    ? <UsersPage handleSyncAllTherapistsToMedplum={handleSyncAllTherapistsToMedplum} />
+                    : <Navigate to="/dashboard" replace />}
                 />
               }
             />
@@ -447,4 +456,9 @@ function App() {
   );
 }
 
-export default App;
+export default function App() {
+  if (syntheticAuth) return <ClinicalApp />;
+  return <PilotAccessGate renderApp={identity =>
+    <ClinicalApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
+  } />;
+}

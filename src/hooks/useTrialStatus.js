@@ -12,16 +12,19 @@
 import { useEffect, useState } from "react";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
 
+import { getCurrentIdentity } from "../utils/patientIdentity.js";
+import { syntheticAuth } from "../lib/pilotSession.js";
+
 const TABLE = "profiles";
 
 function getTherapistId() {
-  try { return localStorage.getItem("mc_therapistId") || ""; } catch { return ""; }
+  return getCurrentIdentity().therapistId;
 }
 function isDemoMode() {
-  try { return localStorage.getItem("mc_demo_mode") === "true"; } catch { return false; }
+  return syntheticAuth;
 }
 function isAdmin() {
-  try { return localStorage.getItem("mc_role") === "admin"; } catch { return false; }
+  return getCurrentIdentity().isAdmin;
 }
 
 /** Days remaining until dateStr (can be negative when expired). */
@@ -69,6 +72,7 @@ export function useTrialStatus() {
         if (!data) { setStatus(IDLE); return; }
 
         // ── STEP 2: Seed trial dates on first login ───────────────────────────
+        if (data.trial_start_date === null && !syntheticAuth) { setStatus(IDLE); return; }
         if (data.trial_start_date === null) {
           const now = new Date();
           const end = new Date(now);

@@ -346,6 +346,7 @@ export const translations = {
 
     // LoginPage
     loginUsername: 'Username',
+    loginEmail: 'Email address',
     loginPassword: 'Password',
     loginMissingCredentials: 'Please enter your username and password.',
     loginInvalidCredentials: 'Username or password is incorrect.',
@@ -855,6 +856,7 @@ export const translations = {
 
     // LoginPage
     loginUsername: 'שם משתמש',
+    loginEmail: 'כתובת דוא״ל',
     loginPassword: 'סיסמה',
     loginMissingCredentials: 'יש להזין שם משתמש וסיסמה.',
     loginInvalidCredentials: 'שם המשתמש או הסיסמה אינם נכונים.',

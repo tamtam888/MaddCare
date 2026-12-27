@@ -24,6 +24,7 @@ function copyInvite(therapist) {
   });
 }
 import { useLanguage } from "../i18n/LanguageContext";
+import { syntheticAuth } from "../lib/pilotSession.js";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -329,7 +330,7 @@ function normalizeTherapistRecord(raw) {
 export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const navigate = useNavigate();
   const { isAdmin, therapistId } = useAuthContext();
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
@@ -395,7 +396,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }, [visibleItems, query]);
 
   function openCreate() {
-    if (!isAdmin) return;
+    if (!isAdmin || !syntheticAuth) return;
     const next = defaultDraft();
     setMode("create");
     setDraft(next);
@@ -405,6 +406,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   function openEdit(item) {
+    if (!syntheticAuth) return;
     const next = normalizeTherapistRecord(item);
     setMode("edit");
     setDraft(next);
@@ -418,6 +420,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   async function upsertItem(next) {
+    if (!syntheticAuth) return;
     const normalizedNext = normalizeTherapistRecord(next);
 
     setItems((prev) => {
@@ -445,7 +448,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   async function onDelete(id) {
-    if (!isAdmin) return;
+    if (!isAdmin || !syntheticAuth) return;
     const target = normalizeDigits(id) || normalizeString(id);
     if (!target) return;
     const ok = window.confirm("Delete this user?");
@@ -640,10 +643,11 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         <div className="patients-page-header-text">
           <h1 className="patients-page-title">{pageTitle}</h1>
           <p className="patients-page-subtitle">{pageSubtitle}</p>
+          {!syntheticAuth && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
         </div>
 
         <div className="patients-page-header-actions">
-          {isAdmin ? (
+          {isAdmin && syntheticAuth ? (
             <>
               <button
                 type="button"
@@ -752,7 +756,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                   </td>
 
                   <td className="users-row-actions">
-                    {isAdmin ? (
+                    {isAdmin && syntheticAuth ? (
                       <button
                         type="button"
                         className="users-icon-btn"
@@ -763,10 +767,10 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                         <Link2 size={16} />
                       </button>
                     ) : null}
-                    <button type="button" className="users-icon-btn" onClick={() => openEdit(usr)} aria-label="Edit">
+                    {syntheticAuth && <button type="button" className="users-icon-btn" onClick={() => openEdit(usr)} aria-label="Edit">
                       <Pencil size={16} />
-                    </button>
-                    {isAdmin ? (
+                    </button>}
+                    {isAdmin && syntheticAuth ? (
                       <button
                         type="button"
                         className="users-icon-btn users-icon-btn-danger"

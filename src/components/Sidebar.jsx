@@ -10,6 +10,8 @@ import {
   Clapperboard,
   Settings,
 } from "lucide-react";
+import { syntheticAuth, currentPilotIdentity, signOutPilot } from "../lib/pilotSession.js";
+import { medplum } from "../medplumClient";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./Sidebar.css";
@@ -36,9 +38,16 @@ function Sidebar() {
   const { role, therapistId, isAdmin, setRole, setTherapistId } = useAuthContext();
   const { t, dir } = useLanguage();
 
-  const displayName = readDisplayNameFallback({ role, therapistId });
+  const displayName = syntheticAuth ? readDisplayNameFallback({ role, therapistId }) : currentPilotIdentity()?.displayName || "MedicalCare";
 
-  const handleSignOut = () => {
+  const handleSignOut = async () => {
+    if (!syntheticAuth) {
+      // The session locks synchronously before network sign-out; preserve local clinical data.
+      try { await signOutPilot(); } catch { /* logout latch still denies access */ }
+      try { if (medplum.isAuthenticated()) await medplum.signOut(); } catch { /* separate integration */ }
+      window.location.replace("/login");
+      return;
+    }
     try {
       localStorage.removeItem("mc_logged_in");
       // Clear display identity without deleting clinical records or pending edits.
