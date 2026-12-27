@@ -3,6 +3,7 @@ import { PDFDocument, StandardFonts } from "pdf-lib";
 import { formatDateDMY, formatDateTimeDMY, parseFlexibleDate } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./AttachReports.css";
+import { redactClinicalPayload } from "../../server/aiPrivacy.js";
 
 function AttachReports({
   patient,
@@ -15,6 +16,7 @@ function AttachReports({
   const { t } = useLanguage();
   const [aiError, setAiError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [aiPreview, setAiPreview] = useState(null);
 
   const [patientHeader, setPatientHeader] = useState("");
   const [reportText, setReportText] = useState("");
@@ -37,12 +39,14 @@ function AttachReports({
     setReportText("");
     setKpi(null);
     setAiError("");
+    setAiPreview(null);
   };
 
   const clearReportOnly = () => {
     setReportText("");
     setKpi(null);
     setAiError("");
+    setAiPreview(null);
   };
 
   const formatDobDMY = (raw) => {
@@ -76,8 +80,8 @@ function AttachReports({
 
   const toDeidentifiedVisit = (entry, index) => {
     const type = String(entry?.type || "other").toLowerCase();
-    const dateIso = entry?.date ? new Date(entry.date).toISOString() : "";
-    const date = dateIso ? dateIso.slice(0, 10) : "";
+    // Exact calendar dates are not needed for the external report; visit order is retained.
+    const date = "";
     const title = String(entry?.title || "").slice(0, 160);
 
     const raw = String(entry?.summary || "");
@@ -135,24 +139,28 @@ function AttachReports({
     return hasAny ? { goals, exercises } : null;
   };
 
-  const handleGenerateAiReport = async () => {
+  const handlePrepareAiReport = () => {
     if (selectedCount === 0) return;
+    setAiPreview(redactClinicalPayload({
+      visits: selected.map((e, i) => toDeidentifiedVisit(e, i)),
+      carePlan: extractCarePlanContext(patient),
+      totalHistoryCount: Number(totalHistoryCount || 0),
+    }, { ...patient, patientId }));
+  };
+
+  const handleGenerateAiReport = async () => {
+    if (selectedCount === 0 || !aiPreview) return;
+    const outgoing = aiPreview;
+    setAiPreview(null);
 
     setIsGenerating(true);
     setAiError("");
 
     try {
-      const visits = selected.map((e, i) => toDeidentifiedVisit(e, i));
-      const carePlan = extractCarePlanContext(patient);
-
       const res = await fetch("/api/ai/treatment-report", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          visits,
-          carePlan,
-          totalHistoryCount: Number(totalHistoryCount || 0),
-        }),
+        body: JSON.stringify(outgoing),
       });
 
       if (!res.ok) {
@@ -503,12 +511,23 @@ function AttachReports({
       <button
         type="button"
         className="reports-pill"
-        onClick={handleGenerateAiReport}
-        disabled={selectedCount === 0 || isGenerating}
+        onClick={handlePrepareAiReport}
+        disabled={selectedCount === 0 || isGenerating || Boolean(aiPreview)}
         title={selectedCount === 0 ? t('reportSelectVisitsFirst') : t('reportGenerateFromSelected')}
       >
         {isGenerating ? t('reportGenerating') : t('reportGenerateWithCount').replace('{{count}}', selectedCount)}
       </button>
+
+      {aiPreview && (
+        <div className="reports-actions-row">
+          <label htmlFor="report-ai-privacy-preview">{t('aiOutgoingPreview')}</label>
+          <textarea id="report-ai-privacy-preview" className="reports-textarea"
+            readOnly value={JSON.stringify(aiPreview, null, 2)} />
+          <p>{t('aiOutgoingReview')}</p>
+          <button type="button" className="reports-pill" onClick={handleGenerateAiReport}>{t('aiSendReviewed')}</button>
+          <button type="button" className="reports-pill" onClick={() => setAiPreview(null)}>{t('aiCancelSend')}</button>
+        </div>
+      )}
 
       <textarea
         className="reports-textarea reports-textarea-report"
