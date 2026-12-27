@@ -21,6 +21,7 @@ describe("visit draft review", () => {
     const source = screen.getByLabelText("visitSourceText");
     fireEvent.change(source, { target: { value: "Synthetic original." } });
     fireEvent.click(screen.getByRole("button", { name: "visitImproveAi" }));
+    fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
     const draft = await screen.findByLabelText("visitAiDraft");
     expect(source.value).toBe("Synthetic original.");
     const saveButton = screen.getByRole("button", { name: "visitSaveNote" });
@@ -41,6 +42,7 @@ describe("visit draft review", () => {
     const source = screen.getByLabelText("visitSourceText");
     fireEvent.change(source, { target: { value: "Original synthetic note." } });
     fireEvent.click(screen.getByRole("button", { name: "visitImproveAi" }));
+    fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
     await screen.findByLabelText("visitAiDraft");
     fireEvent.click(screen.getByRole("button", { name: "visitDiscardDraft" }));
     expect(source.value).toBe("Original synthetic note.");
@@ -63,4 +65,28 @@ it("keeps the note and retries the same record id when local storage fails", asy
   expect(save.mock.calls[0][0].entryId).toBeTruthy();
   expect(save.mock.calls[1][0].entryId).toBe(save.mock.calls[0][0].entryId);
   expect(source.value).toBe("");
+});
+
+it("sends only a reviewed redacted note and keeps the original local", async () => {
+  vi.stubEnv("VITE_AI_SERVER_URL", "https://example.invalid");
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ text: "Clinical draft." }) });
+  vi.stubGlobal("fetch", fetchMock);
+  render(<RecordAudio selectedPatient={{ idNumber:"987654321", firstName:"דנה", lastName:"דוגמה" }} onSaveTranscription={vi.fn()} />);
+  const source = screen.getByLabelText("visitSourceText");
+  const original = "לדנה דוגמה כאב 5/10. 987654321";
+  fireEvent.change(source, { target:{value:original} });
+  fireEvent.click(screen.getByRole("button", { name:"visitImproveAi" }));
+  const preview = screen.getByLabelText("aiOutgoingPreview");
+  expect(preview.value).not.toMatch(/דנה|דוגמה|987654321/);
+  expect(preview.value).toContain("5/10");
+  expect(fetchMock).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name:"aiCancelSend" }));
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(source.value).toBe(original);
+  fireEvent.click(screen.getByRole("button", { name:"visitImproveAi" }));
+  fireEvent.click(screen.getByRole("button", { name:"aiSendReviewed" }));
+  await screen.findByLabelText("visitAiDraft");
+  const outgoing=JSON.parse(fetchMock.mock.calls[0][1].body).text;
+  expect(outgoing).not.toMatch(/דנה|דוגמה|987654321/);
+  expect(source.value).toBe(original);
 });
