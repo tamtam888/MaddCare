@@ -9,8 +9,9 @@ if (!process.argv.includes('--execute-synthetic')) {
   process.exit(0);
 }
 const { MEDICALCARE_TEST_URL: url, MEDICALCARE_TEST_PUBLISHABLE_KEY: publishable,
-  MEDICALCARE_TEST_SERVICE_ROLE_KEY: serviceKey, MEDICALCARE_TEST_APPROVED_REF: ref } = process.env;
+  MEDICALCARE_TEST_SERVICE_ROLE_KEY: serviceKey, MEDICALCARE_TEST_APPROVED_REF: ref, MEDICALCARE_TEST_BACKUP_VERIFIED: backupVerified } = process.env;
 assert.ok(ref && /^[a-z0-9]{20}$/.test(ref) && url === `https://${ref}.supabase.co`, 'Explicit project reference does not match test URL');
+assert.equal(backupVerified, ref, 'A verified backup of this exact synthetic project must be confirmed by the trusted operator');
 assert.ok(publishable && serviceKey && publishable !== serviceKey, 'Operator credentials missing or invalid');
 const options = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } };
 const service = createClient(url,serviceKey,options), anon = createClient(url,publishable,options);
@@ -45,7 +46,7 @@ try {
   await test('anon profile access denied',async()=>permissionDenied(await anon.from('profiles').select('national_id').limit(0)));
   await test('anon patient access denied',async()=>permissionDenied(await anon.from('mc_patients').select('id_number').limit(0)));
   await test('anon intake access denied',async()=>permissionDenied(await anon.from('mc_intakes').select('id').limit(0)));
-  const a=await provision('therapist'), b=await provision('therapist'), admin=await provision('admin');
+  const a=await provision('therapist'), b=await provision('therapist'), admin=await provision('admin'), systemAdmin=await provision('system_admin');
   const pid=`synthetic-review-${runId}`;
   const record={idNumber:pid,therapistId:a.id,allowedTherapists:[],note:'Synthetic review only'};
   await test('A can create an owned synthetic record',async()=>{
@@ -53,6 +54,22 @@ try {
     created.patients.push({id:pid,owner:a.id});
     const result=await a.client.from('mc_patients').insert({id_number:pid,therapist_id:a.id,allowed_therapists:[],data:record}).select('id_number').single();
     assert.equal(check(result,'own insert').id_number,pid);
+  });
+  const bpid=`synthetic-review-${runId}-b`;
+  const brecord={idNumber:bpid,therapistId:b.id,allowedTherapists:[],note:'Synthetic B only'};
+  await test('B can create and read an independent owned record',async()=>{
+    created.patients.push({id:bpid,owner:b.id});
+    assert.equal(check(await b.client.from('mc_patients').insert({id_number:bpid,therapist_id:b.id,allowed_therapists:[],data:brecord}).select('id_number').single(),'B own insert').id_number,bpid);
+    assert.equal(check(await b.client.from('mc_patients').select('id_number').eq('id_number',bpid),'B own read').length,1);
+  });
+  await test('A cannot read, edit or delete B record',async()=>{
+    assert.deepEqual(check(await a.client.from('mc_patients').select('id_number').eq('id_number',bpid),'A unauthorized read'),[]);
+    blocked(await a.client.from('mc_patients').update({updated_at:new Date().toISOString()}).eq('id_number',bpid).select('id_number'));
+    blocked(await a.client.from('mc_patients').delete().eq('id_number',bpid).select('id_number'));
+  });
+  await test('clinical administrator can see both generated patients',async()=>{
+    const result=check(await admin.client.from('mc_patients').select('id_number').in('id_number',[pid,bpid]),'clinical administrator read');
+    assert.deepEqual(result.map(row=>row.id_number).sort(),[pid,bpid].sort());
   });
   await test('A reads own record',async()=>assert.equal(check(await a.client.from('mc_patients').select('id_number').eq('id_number',pid),'own read').length,1));
   await test('B cannot read A record',async()=>assert.deepEqual(check(await b.client.from('mc_patients').select('id_number').eq('id_number',pid),'unauthorized read'),[]));
@@ -67,6 +84,31 @@ try {
   await test('B cannot read or edit A intake',async()=>{
     assert.deepEqual(check(await b.client.from('mc_intakes').select('id').eq('id',iid),'unauthorized intake read'),[]);
     blocked(await b.client.from('mc_intakes').update({status:'fixture-edit'}).eq('id',iid).select('id'));
+  });
+  await test('non-clinical administrator sees generated profile directory but no clinical records',async()=>{
+    const profiles=check(await systemAdmin.client.from('profiles').select('national_id').in('national_id',[a.id,b.id]),'operational directory read');
+    assert.deepEqual(profiles.map(row=>row.national_id).sort(),[a.id,b.id].sort());
+    assert.deepEqual(check(await systemAdmin.client.from('mc_patients').select('id_number').in('id_number',[pid,bpid]),'operational patient read'),[]);
+    assert.deepEqual(check(await systemAdmin.client.from('mc_intakes').select('id').eq('id',iid),'operational intake read'),[]);
+  });
+  await test('non-clinical administrator cannot edit or delete clinical records',async()=>{
+    blocked(await systemAdmin.client.from('mc_patients').update({updated_at:new Date().toISOString()}).eq('id_number',pid).select('id_number'));
+    blocked(await systemAdmin.client.from('mc_patients').delete().eq('id_number',pid).select('id_number'));
+    blocked(await systemAdmin.client.from('mc_intakes').update({status:'fixture-edit'}).eq('id',iid).select('id'));
+    permissionDenied(await systemAdmin.client.from('mc_intakes').delete().eq('id',iid));
+  });
+  await test('non-clinical administrator cannot promote own role or read legacy credentials',async()=>{
+    permissionDenied(await systemAdmin.client.from('profiles').update({role:'admin'}).eq('national_id',systemAdmin.id));
+    permissionDenied(await systemAdmin.client.from('profiles').select('password').eq('national_id',systemAdmin.id).limit(0));
+  });
+  await test('non-clinical administrator cannot create a patient or intake',async()=>{
+    const systemPid=`synthetic-review-${runId}-system`;
+    const systemIid=randomUUID();
+    // Cleanup intent is recorded before the operation even when a denial is expected.
+    created.patients.push({id:systemPid,owner:systemAdmin.id});
+    created.intakes.push({id:systemIid,patient:pid,owner:systemAdmin.id});
+    permissionDenied(await systemAdmin.client.from('mc_patients').insert({id_number:systemPid,therapist_id:systemAdmin.id,allowed_therapists:[],data:{idNumber:systemPid,therapistId:systemAdmin.id,allowedTherapists:[]}}));
+    permissionDenied(await systemAdmin.client.from('mc_intakes').insert({id:systemIid,patient_id:pid,therapist_id:systemAdmin.id,intake_data:{fixture:true}}));
   });
   await test('A cannot self-grant sharing',async()=>blocked(await a.client.from('mc_patients').update({allowed_therapists:[b.id],data:{...record,allowedTherapists:[b.id]}}).eq('id_number',pid).select('id_number')));
   const shared={...record,allowedTherapists:[b.id]};
