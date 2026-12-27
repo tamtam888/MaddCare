@@ -43,6 +43,7 @@ function buildVideoUrl(patient, mode, therapistId, allPatients, lang) {
 }
 
 function openVideo(patient, mode, therapistId, allPatients, lang) {
+  if (patient?.videoConsentGiven !== true) return;
   const url = buildVideoUrl(patient, mode, therapistId, allPatients, lang);
   window.open(url, "_blank", "noopener,noreferrer");
 }
@@ -328,6 +329,7 @@ function AppointmentDrawerContent({
 
   const showLinked = Boolean(resolution.patient) && Boolean(resolution.idNumber);
   const therapistsEmpty = safeTherapists.length === 0;
+  const videoConsentGiven = resolution.patient?.videoConsentGiven === true;
 
   return (
     <div className="mc-drawer-overlay" onMouseDown={onClose}>
@@ -485,21 +487,27 @@ function AppointmentDrawerContent({
                 <button
                   type="button"
                   className="mc-button mc-button--video"
+                  disabled={!videoConsentGiven}
                   onClick={() => openVideo(resolution.patient, "intake", currentTherapistId, list, lang)}
-                  title="Open intake video for this patient"
+                  title={!videoConsentGiven ? t('videoConsentRequired') : undefined}
                 >
                   {t('intakeVideo')}
                 </button>
                 <button
                   type="button"
                   className="mc-button mc-button--video"
+                  disabled={!videoConsentGiven}
                   onClick={() => openVideo(resolution.patient, "progress", currentTherapistId, list, lang)}
-                  title="Open progress comparison for this patient"
+                  title={!videoConsentGiven ? t('videoConsentRequired') : undefined}
                 >
                   📊 {t('progress')}
                 </button>
               </div>
             </div>
+          )}
+
+          {showLinked && !videoConsentGiven && (
+            <p className="mc-error" role="status">{t('videoConsentRequired')}</p>
           )}
 
           <footer className="mc-drawer-footer">
