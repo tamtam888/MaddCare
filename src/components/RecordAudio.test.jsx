@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordAudio from "./RecordAudio";
 
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: (key) => key, lang: "en" }) }));
-vi.mock("../utils/audioStorage", () => ({ saveAudioBlob: vi.fn(), deleteAudioBlob: vi.fn() }));
+vi.mock("../utils/audioStorage", () => ({ captureAudioWriter: () => ({ save: vi.fn(), isCurrent: () => true }), deleteAudioBlob: vi.fn() }));
 
 afterEach(() => {
   cleanup();
