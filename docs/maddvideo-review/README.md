@@ -1,0 +1,42 @@
+# MaddVideo pilot security review (not deployed)
+
+Scope: MedicalCare pilot only; MaddVideo pilot-therapists-v1 inspected read-only.
+No live patient rows, media files, or media endpoints were accessed in this review.
+No database, storage, deployment, branch merge, or production settings changed.
+
+## Findings and scope
+- MedicalCare's PatientDetailsPage, PatientsPage, MediaPage and AppointmentDrawer launch external workflows with patient identity and therapist context in URL parameters. The receiver depends on this context today; removing it unilaterally can break registration, Intake and patient linking.
+- MaddVideo's currentTherapistStore and patientBridgeStore treat URL/local persistence as identity and membership. Intake and session stores have unscoped record-ID operations. Admin pages rely on a local flag. These are not authorization boundaries.
+- The media list and upload server handlers use privileged storage access without independently authenticating the calling therapist or checking patient membership. Signed links must be issued only after verified authorization. Upload also needs validated content, size and server-controlled storage paths.
+- MedicalCare has consent controls on several launch screens, but UI controls alone do not enforce consent at the server. The calendar launch also needs equivalent consent checks.
+- Intake sync must use verified identity and the reviewed RLS policy; current integration compatibility needs end-to-end verification before rollout.
+
+## Candidate
+mediaAuthorization.js is an isolated server-side review candidate, not an active route.
+It validates a MedicalCare pilot Auth token, trusted role/active claims, current profile,
+and patient ownership or explicitly authorized sharing using a user-scoped client.
+Clinical admin may access every patient; system_admin is denied clinical media access.
+No caller-provided role, therapist ID or membership list is trusted. Capture and upload
+also require current dated video consent. The authoritative consent field mapping and
+query projection must be verified against the actual schema in an isolated environment.
+Policy for historical playback after consent revocation remains an explicit review item.
+The configuration gate requires an explicit boolean true; it is not proof of RLS
+installation. The module is deliberately disabled until the reviewed RLS is validated.
+
+## Test and rollout plan
+1. Verify backups (MedicalCare and separate MaddVideo storage), Auth account mapping,
+   ownerless synthetic rows, and RLS against isolated synthetic users. No live migration
+   until owner approval.
+2. Replace URL-derived identity with a verified session and a short-lived, single-use
+   opaque server handoff. Exchange via POST; do not place bearer tokens, patient names,
+   identifiers or lists in links. Validate destination and replay protection. Preserve
+   the four existing workflow entry points and language support.
+3. Integrate server authorization before every media list, signed-link, upload and capture
+   operation; check current consent for capture/upload. Validate content and storage
+   paths, minimize signed-link lifetime, and scope local stores/caches by verified user.
+   Secure Intake and clinical vs operational admin routes. Fail closed on uncertainty.
+4. Test with synthetic therapist A, therapist B, clinical admin, operational admin,
+   anonymous user, revoked consent/access, account switch, offline/reconnect and both
+   HE/EN workflows. Confirm existing recordings and Intake are preserved.
+5. Obtain approval before modifying either active database or deploying either app.
+   The review code is stored only in MedicalCare's existing isolated security branch.
