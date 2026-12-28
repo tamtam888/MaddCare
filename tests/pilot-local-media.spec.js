@@ -6,7 +6,7 @@ import { env } from "node:process";
 const origin = "http://localhost:5173";
 if (env.CHROMIUM_EXECUTABLE_PATH) test.use({ launchOptions: { executablePath: env.CHROMIUM_EXECUTABLE_PATH } });
 
-test.beforeEach(async ({ page }) => {
+async function initializeMediaPage(page) {
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
@@ -36,7 +36,9 @@ test.beforeEach(async ({ page }) => {
       },
     };
   });
-});
+}
+
+test.beforeEach(async ({ page }) => initializeMediaPage(page));
 
 test("audio isolates identical IDs and preserves bytes through account changes", async ({ page }) => {
   const result = await page.evaluate(async () => {
@@ -133,4 +135,64 @@ test("legacy audio is quarantined without deleting it", async ({ page }) => {
     return { scoped, original: await old.text() };
   });
   expect(result).toEqual({ scoped: null, original: "legacy synthetic" });
+});
+
+test("encrypted review archive survives page closure and denies offline or switched accounts", async ({ page, context }) => {
+  const setup = async () => {
+    const auth = await import("/src/lib/pilotSession.js");
+    const { patientJournalKey } = await import("/src/utils/patientIdentity.js");
+    const recovery = await import("/docs/local-recovery-review/stagedMediaRecovery.js");
+    const { audio, docs, switchTo } = window.mediaFixture;
+    const root = await navigator.storage.getDirectory();
+    const directory = {
+      queryPermission: async () => "granted",
+      getFileHandle: (...args) => root.getFileHandle(...args),
+    };
+    const scope = () => patientJournalKey(auth.currentPilotIdentity());
+    const request = () => ({
+      directory, scope: scope(), isCurrent: s => s === scope(),
+      authorizePatient: async id => navigator.onLine && id === "synthetic-patient",
+      passphrase: "synthetic browser archive passphrase",
+    });
+    window.recoveryFixture = { recovery, request, switchTo, audio, docs, auth };
+  };
+  await page.evaluate(setup);
+  const saved = await page.evaluate(async () => {
+    const { recovery, request, switchTo, audio, docs } = window.recoveryFixture;
+    switchTo("A");
+    await audio.saveAudioBlob("audio-A", new Blob(["synthetic audio"], { type: "audio/webm" }));
+    await docs.addDocument("synthetic-medplum", new File(["synthetic document"], "private.pdf", { type: "application/pdf" }));
+    const patient = { idNumber: "synthetic-patient", therapistId: "100000001", medplumId: "synthetic-medplum",
+      firstName: "Synthetic original", history: [{ id: "history-A", audioId: "audio-A" }] };
+    return recovery.persistMediaReview({ ...request(),
+      checkpoint: { version: 1, scope: request().scope, current: { day: "2026-12-27",
+        patients: [patient], pending: { version: 1, entries: [] } }, previous: null },
+      listDocuments: docs.listDocuments,
+      readMedia: (type, id) => type === "audio" ? audio.loadAudioBlob(id) : docs.getDocumentBlob(id),
+    });
+  });
+  expect(saved).toMatchObject({ verified: true, fileCount: 2 });
+  await context.setOffline(true);
+  try {
+    expect(await page.evaluate(async filename => {
+      const { recovery, request } = window.recoveryFixture;
+      return recovery.openMediaReview({ ...request(), filename }).then(() => false, () => true);
+    }, saved.filename)).toBe(true);
+  } finally { await context.setOffline(false); }
+  await page.close();
+  const reopened = await context.newPage();
+  await initializeMediaPage(reopened);
+  await reopened.evaluate(setup);
+  const result = await reopened.evaluate(async filename => {
+    const { recovery, request, switchTo, auth } = window.recoveryFixture;
+    switchTo("B");
+    const otherDenied = await recovery.openMediaReview({ ...request(), filename }).then(() => false, () => true);
+    switchTo("A");
+    const review = await recovery.openMediaReview({ ...request(), filename });
+    const plan = recovery.previewMediaRestore({ review, ...request(), identity: auth.currentPilotIdentity(),
+      destination: { patientIds: ["synthetic-patient"], pendingPatientIds: [], audioIds: [], documentIds: [] } });
+    return { otherDenied, media: review.files.map(file => new TextDecoder().decode(file.bytes)),
+      held: plan.held.length, entries: plan.entries.length };
+  }, saved.filename);
+  expect(result).toEqual({ otherDenied: true, media: ["synthetic audio", "synthetic document"], held: 2, entries: 0 });
 });
