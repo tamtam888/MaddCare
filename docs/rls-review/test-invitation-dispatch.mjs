@@ -311,10 +311,23 @@ try {
     assert.equal(activationUpdates,1);
     assert.equal(await activeProfile(uid(3)),true);
   });
-  await test('pre-activation session denied even with active claims, fresh session sees only own synthetic patient',async()=>{
+  // Fixture timestamps are derived from the recorded cutoff, not the wall
+  // clock. PGlite executions in fast CI can share the same millisecond.
+  // Never change the production candidate's strict comparison to fix a test.
+  const sessionAtCutoff=async(session,u,offset)=>{
+    assert.ok([-1,0,1].includes(offset));
+    const result=await q(`insert into auth.sessions(id,user_id,created_at)
+      select $1,target_uid,activated_at+($3::int * interval '1 millisecond')
+      from medicalcare_private.invitation_activation where target_uid=$2 and activated_at is not null
+      returning id`,[session,u,offset]);
+    assert.equal(result.rows.length,1);
+  };
+  await test('pre-activation or exact-cutoff sessions denied, strictly newer session sees only own synthetic patient',async()=>{
     await q("insert into public.mc_patients(id_number,therapist_id,data) values('777777777',$1,'{}')",[targetId]);
-    await q("insert into auth.sessions(id,user_id,created_at) values($1,$2,now()-interval '1 hour')",[sid(25),target]);
-    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(26),target]);
+    await sessionAtCutoff(sid(25),target,-1);
+    await sessionAtCutoff(sid(26),target,1);
+    await sessionAtCutoff(sid(27),target,0);
+    await q('insert into auth.sessions(id,user_id,created_at) values($1,$2,null)',[sid(28),target]);
     const readAs=async(session,app_metadata)=>{
       await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:target,session_id:session,app_metadata})]);
       await db.exec('set role authenticated');
@@ -324,6 +337,8 @@ try {
     };
     const activeMeta={...pendingMeta,medicalcare_active:true};
     assert.deepEqual(await readAs(sid(25),activeMeta),[]);
+    assert.deepEqual(await readAs(sid(27),activeMeta),[]);
+    assert.deepEqual(await readAs(sid(28),activeMeta),[]);
     assert.deepEqual(await readAs(sid(26),pendingMeta),[]);
     assert.deepEqual(await readAs(sid(26),activeMeta),[{id_number:'777777777'}]);
   });
@@ -371,7 +386,7 @@ try {
     await test('activated '+role+' retains distinct clinical boundary',async()=>{
       assert.deepEqual(await activate(m,b),{state:'activated'});
       const session=sid(70+i);
-      await q('insert into auth.sessions(id,user_id) values($1,$2)',[session,u]);
+      await sessionAtCutoff(session,u,1);
       await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:u,session_id:session,app_metadata:(await user(u)).app_metadata})]);
       await db.exec('set role authenticated');
       const result=await rows('select id_number from public.mc_patients order by id_number');

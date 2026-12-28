@@ -25,7 +25,9 @@ synthetic opt-in and lives outside migrations. Do not run it on the live DB.
    target profile.active and activation timestamp atomically. The existing
    actor() predicate is preserved, with an extra session-creation barrier
    only for newly provisioned invitation targets. Earlier sessions cannot
-   become authorized even if they obtain active claims. Existing accounts
+   become authorized even if they obtain active claims. A session with
+   exactly the cutoff timestamp or a missing creation timestamp also fails
+   closed; a genuinely newer login is required. Existing accounts
    without activation records retain their previous rules.
 4. A lost claim acknowledgement prevents any provider mutation. A lost
    provider acknowledgement, changed password, new session, revoked actor
@@ -72,4 +74,9 @@ claim responses, and revocation/new session/password changes during the
 provider step. The suite also activates both administrator roles to verify
 the clinical versus directory-only boundary, and checks that replay cannot
 reactivate a deactivated account. Mocked provider responses and PGlite do not establish
-deployment readiness.
+deployment readiness. CI revealed that a wall-clock-created synthetic
+session could have exactly the activation timestamp on a fast runner. The
+fixture now derives earlier, equal and later session times deterministically
+from the recorded cutoff and tests the missing timestamp too. The strict
+SQL comparison remains unchanged. Verify actual provider clock precision
+and logout/re-login behavior during staging.
