@@ -57,7 +57,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -74,6 +74,8 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
     require(keyClaims?.role === "anon","INVALID_CONFIGURATION");
   } else require(publicKey.startsWith("sb_publishable_"),"INVALID_CONFIGURATION");
   const issuer = `https://${projectRef}.supabase.co/auth/v1`;
+  if (enableInvites) require(inviteProvider?.projectRef === projectRef &&
+    typeof inviteProvider.invite === "function" && typeof inviteProvider.markInactive === "function","INVALID_CONFIGURATION");
 
   async function verify(authorization) {
     require(typeof authorization === "string" && authorization.startsWith("Bearer "), "AUTH_REQUIRED");
@@ -110,9 +112,8 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       expires: claims.exp, amr: claims.amr };
   }
 
-  async function execute({ origin, authorization, body } = {}) {
+  async function authorize(origin, authorization, operation) {
     require(origin === allowedOrigin,"FORBIDDEN");
-    const operation = validateBody(body);
     const identity = await verify(authorization);
     const actorRole = identity.claims.app_metadata.medicalcare_role;
     // Defence in depth; the SQL also rechecks the live profile, Auth and session.
@@ -122,6 +123,11 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
         (operation.expectedRole === undefined || operation.expectedRole === "therapist"),"FORBIDDEN");
     }
     require(operation.targetId !== identity.claims.app_metadata.medicalcare_therapist_id,"FORBIDDEN");
+    return identity;
+  }
+
+  const assertFresh = identity => require(identity.expires > now() + 5 && recent(identity,now()),"REAUTH_REQUIRED");
+  async function transaction(identity, work) {
     let client, began = false, committing = false, destroy = false;
     try {
       // Pool must use a dedicated login with permission to SET ROLE only to
@@ -133,29 +139,8 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       await client.query("SET LOCAL statement_timeout = '5000ms'");
       await client.query("SET LOCAL lock_timeout = '3000ms'");
       await client.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify(identity.claims)]);
-      require(identity.expires > now() + 5 && recent(identity,now()),"REAUTH_REQUIRED");
-      let result;
-      if (operation.operation === "reserve_invitation") {
-        result = await client.query("select medicalcare_private.reserve_account_invitation($1,$2,$3) as state",
-          [operation.requestId,operation.targetId,operation.requestedRole]);
-      } else {
-        // Resolve the linked UID in the same transaction using the directory
-        // identity + expected role. No auth UID is accepted from the browser.
-        const resolved = await client.query("select medicalcare_private.resolve_account_admin_target($1,$2) as uid",
-          [operation.targetId,operation.expectedRole]);
-        const target = resolved.rows?.[0]?.uid;
-        require(validUuid(target),"FORBIDDEN");
-        require(identity.expires > now() + 5 && recent(identity,now()),"REAUTH_REQUIRED");
-        result = operation.operation === "deactivate"
-          ? await client.query("select medicalcare_private.deactivate_account($1,$2,$3) as state",
-              [operation.requestId,target,operation.expectedRole])
-          : await client.query("select medicalcare_private.stage_account_role_change($1,$2,$3,$4) as state",
-              [operation.requestId,target,operation.expectedRole,operation.requestedRole]);
-      }
-      const state = result.rows?.[0]?.state;
-      const allowedStates = { deactivate: ["deactivated","already_applied"], reserve_invitation: ["reserved","linked_inactive"],
-        stage_role_change: ["role_staged","role_prepared_inactive"] };
-      require(allowedStates[operation.operation].includes(state),"INVALID_DATABASE_RESPONSE");
+      assertFresh(identity);
+      const state = await work(client);
       committing = true;
       await client.query("COMMIT");
       began = false;
@@ -167,6 +152,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       }
       // A lost COMMIT response is ambiguous. Never blindly retry or report a
       // success. Reconcile the same request ID through a reviewed operator.
+      if (client && !began) destroy = true;
       if (committing) { destroy = true; throw new PilotAdminError("OUTCOME_UNKNOWN"); }
       if (error instanceof PilotAdminError) throw error;
       if (error?.code === "42501") throw new PilotAdminError("FORBIDDEN");
@@ -176,5 +162,79 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       if (client) client.release(destroy);
     }
   }
-  return Object.freeze({ execute });
+  async function execute({origin,authorization,body}={}) {
+    const operation = validateBody(body);
+    const identity = await authorize(origin,authorization,operation);
+    return transaction(identity,async client => {
+      assertFresh(identity);
+      let result;
+      if (operation.operation === "reserve_invitation") {
+        result = await client.query("select medicalcare_private.reserve_account_invitation($1,$2,$3) as state",
+          [operation.requestId,operation.targetId,operation.requestedRole]);
+      } else {
+        // Resolve the linked UID in the same transaction using the directory
+        // identity + expected role. No auth UID is accepted from the browser.
+        const resolved = await client.query("select medicalcare_private.resolve_account_admin_target($1,$2) as uid",
+          [operation.targetId,operation.expectedRole]);
+        const target = resolved.rows?.[0]?.uid;
+        require(validUuid(target),"FORBIDDEN");
+        assertFresh(identity);
+        result = operation.operation === "deactivate"
+          ? await client.query("select medicalcare_private.deactivate_account($1,$2,$3) as state",
+              [operation.requestId,target,operation.expectedRole])
+          : await client.query("select medicalcare_private.stage_account_role_change($1,$2,$3,$4) as state",
+              [operation.requestId,target,operation.expectedRole,operation.requestedRole]);
+      }
+      const state = result.rows?.[0]?.state;
+      const allowedStates = { deactivate: ["deactivated","already_applied"], reserve_invitation: ["reserved","linked_inactive"],
+        stage_role_change: ["role_staged","role_prepared_inactive"] };
+      require(allowedStates[operation.operation].includes(state),"INVALID_DATABASE_RESPONSE");
+      return state;
+    });
+  }
+  // Not an HTTP route. A durable SQL claim is committed before any provider
+  // side effect. Uncertain delivery/metadata/link outcomes are never retried.
+  async function sendInvitation({origin,authorization,body}={}) {
+    require(enableInvites === true,"DISABLED");
+    const keys=["requestId","targetId","requestedRole","email","displayName"];
+    require(body && typeof body==="object" && !Array.isArray(body) && Object.keys(body).length===keys.length &&
+      keys.every(key=>Object.hasOwn(body,key)) && validUuid(body.requestId) && validId(body.targetId) &&
+      validRole(body.requestedRole) && typeof body.email==="string" && body.email.length<=254 &&
+      /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email) && typeof body.displayName==="string" &&
+      body.displayName.trim().length>=1 && body.displayName.trim().length<=120,"INVALID_REQUEST");
+    const op={operation:"reserve_invitation",requestId:body.requestId,targetId:body.targetId,
+      requestedRole:body.requestedRole,email:body.email.toLowerCase(),displayName:body.displayName.trim()};
+    const identity=await authorize(origin,authorization,op);
+    const result=await transaction(identity,async client=>{
+      const reserved=await client.query("select medicalcare_private.reserve_account_invitation($1,$2,$3) as state",
+        [op.requestId,op.targetId,op.requestedRole]);
+      require(["reserved","linked_inactive"].includes(reserved.rows?.[0]?.state),"INVALID_DATABASE_RESPONSE");
+      const claim=await client.query("select medicalcare_private.claim_invitation_dispatch($1,$2,$3) as state",
+        [op.requestId,op.email,op.displayName]);
+      const state=claim.rows?.[0]?.state;
+      require(["dispatch_claimed","reconciliation_required","linked_inactive"].includes(state),"INVALID_DATABASE_RESPONSE");
+      return state;
+    });
+    if (result.state!=="dispatch_claimed") return result;
+    try {
+      assertFresh(identity);
+      const {uid}=await inviteProvider.invite(op.email);
+      require(validUuid(uid),"INVALID_DATABASE_RESPONSE");
+      await transaction(identity,async client=>{
+        const record=await client.query("select medicalcare_private.record_invitation_provider($1,$2) as state",[op.requestId,uid]);
+        require(record.rows?.[0]?.state==="provider_recorded","INVALID_DATABASE_RESPONSE");
+        return "provider_recorded";
+      });
+      assertFresh(identity);
+      const marked=await inviteProvider.markInactive({uid,email:op.email,requestId:op.requestId,
+        targetId:op.targetId,requestedRole:op.requestedRole});
+      require(marked?.state==="inactive_metadata_verified","INVALID_DATABASE_RESPONSE");
+      return await transaction(identity,async client=>{
+        const finished=await client.query("select medicalcare_private.finish_invitation_dispatch($1) as state",[op.requestId]);
+        require(finished.rows?.[0]?.state==="linked_inactive","INVALID_DATABASE_RESPONSE");
+        return "linked_inactive";
+      });
+    } catch { throw new PilotAdminError("INVITATION_RECONCILIATION_REQUIRED"); }
+  }
+  return Object.freeze({execute,sendInvitation});
 }
