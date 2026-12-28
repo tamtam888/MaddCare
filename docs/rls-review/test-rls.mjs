@@ -55,6 +55,12 @@ try {
   });
   await db.exec("delete from public.mc_patients where id_number='unassigned-with-share'");
   await db.exec(proposal);
+  await test('existing Intake timestamp trigger has a fixed trusted search path',async()=>{
+    const [fn]=await rows("select proconfig, has_function_privilege('anon',oid,'EXECUTE') as anon_exec, has_function_privilege('authenticated',oid,'EXECUTE') as authenticated_exec from pg_proc where oid='public.set_mc_intakes_updated_at()'::regprocedure");
+    assert.deepEqual(fn.proconfig,['search_path=pg_catalog']);
+    assert.equal(fn.anon_exec,false);
+    assert.equal(fn.authenticated_exec,false);
+  });
   for (const [id,identity] of ids) {
     const role=roleFor(id);
     await query('insert into auth.users(id,raw_app_meta_data,email_confirmed_at,is_anonymous) values($1,$2,now(),false)',[identity.uid,metadata(id,role)]);
@@ -103,6 +109,10 @@ try {
   await test('A can create own intake for own patient',async()=>assert.equal((await rows('insert into public.mc_intakes(id,patient_id,therapist_id) values($1,$2,$3) returning id',[IN,'a-new',A])).length,1));
   await test('A cannot reassign intake identity',()=>denied('update public.mc_intakes set patient_id=$1 where id=$2',['a-private',IN]));
   await test('A can update own intake',async()=>assert.equal((await rows("update public.mc_intakes set status='complete' where id=$1 returning id",[IN])).length,1));
+  await test('Intake timestamp trigger still runs for authorized therapist updates',async()=>{
+    const [updated]=await rows("update public.mc_intakes set updated_at='2000-01-01T00:00:00Z' where id=$1 returning updated_at > '2000-01-01T00:00:00Z'::timestamptz as timestamp_updated",[IN]);
+    assert.equal(updated.timestamp_updated,true);
+  });
   await test('A cannot delete intake via browser',()=>denied('delete from public.mc_intakes where id=$1',[IN]));
   await test('A can delete own patient when no intake is linked',async()=>{await insertPatient('a-delete-test',A);assert.equal((await rows("delete from public.mc_patients where id_number='a-delete-test' returning id_number")).length,1);});
   await test('A cannot truncate patients',()=>denied('truncate public.mc_patients'));

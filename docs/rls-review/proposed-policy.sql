@@ -92,6 +92,12 @@ end $$;
 -- The legacy privileged RPC is not needed by the secure production branch.
 revoke all on function public.verify_therapist_login(text,text) from public, anon, authenticated;
 
+-- Keep the existing Intake timestamp trigger, but prevent resolution of
+-- unqualified names through a caller-controlled search path. The existing
+-- trigger function must be inspected again before any approved live rollout.
+alter function public.set_mc_intakes_updated_at() set search_path = pg_catalog;
+revoke all on function public.set_mc_intakes_updated_at() from public, anon, authenticated;
+
 -- Profiles remain read-only from browsers, including authenticated admins.
 -- Explicit columns match current client queries; password and auth link excluded.
 grant select (national_id,full_name,username,role,active,gender,work_days,phone,email,address,created_at,trial_start_date,trial_end_date)
