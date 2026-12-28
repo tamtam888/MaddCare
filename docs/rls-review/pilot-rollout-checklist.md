@@ -66,7 +66,8 @@ grants, policies, RPCs, storage, extensions, settings and integrations.
   only, never clinical access. The candidate app now supports verified non-clinical
   administrator login in a restricted directory-only UI. Account/role
   administration remains read-only until the trusted backend workflow is
-  implemented and approved (see `account-deactivation-review.md`).
+  implemented and approved (see `account-deactivation-review.md` and
+  `account-changes-review.md`).
 - Confirm legitimate admin access and identify the approved existing profile
   to link. Do not infer ownership from an email address or a name. Never
   migrate legacy passwords; use a trusted Auth invitation/reset workflow.
