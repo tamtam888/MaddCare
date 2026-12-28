@@ -86,3 +86,5 @@ export function downloadEncryptedPatientBackup(envelope, day) {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
+
+export { toBase64, fromBase64 };
