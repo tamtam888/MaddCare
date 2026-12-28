@@ -4,11 +4,13 @@ import { PilotAdminError } from "./pilotAccountAdmin.js";
 
 export const DEACTIVATE_PATH="/api/pilot/accounts/deactivate";
 export const INVITE_PATH="/api/pilot/accounts/invite";
+export const REVIEW_PATH="/api/pilot/accounts/invitation-review";
+export const ACTIVATE_PATH="/api/pilot/accounts/activate";
 const MAX_BYTES=2048;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES=new Set(["therapist","admin","system_admin"]);
 const STATUS={INVALID_REQUEST:400,AUTH_REQUIRED:401,FORBIDDEN:403,REAUTH_REQUIRED:403,
-  OUTCOME_UNKNOWN:409,INVITATION_RECONCILIATION_REQUIRED:409,AUTH_UNAVAILABLE:503,DATABASE_UNAVAILABLE:503,DISABLED:503};
+  OUTCOME_UNKNOWN:409,INVITATION_RECONCILIATION_REQUIRED:409,ACTIVATION_RECONCILIATION_REQUIRED:409,AUTH_UNAVAILABLE:503,DATABASE_UNAVAILABLE:503,DISABLED:503};
 const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{
   "Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",
   "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
@@ -34,15 +36,18 @@ async function readLimited(request){
   finally{reader.releaseLock();}
 }
 
-export function createPilotAccountHttp({enabled=false,enableInvites=false,allowedOrigin,service}={}){
+export function createPilotAccountHttp({enabled=false,enableInvites=false,enableActivationReview=false,enableActivation=false,allowedOrigin,service}={}){
   if(enabled!==true)return async()=>reply(503,{error:"DISABLED"});
   if(typeof allowedOrigin!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/i.test(allowedOrigin)||
-    typeof service?.execute!=="function"||(enableInvites===true&&typeof service?.sendInvitation!=="function"))throw new PilotAdminError("INVALID_CONFIGURATION");
+    typeof service?.execute!=="function"||(enableInvites===true&&typeof service?.sendInvitation!=="function")||
+    (enableActivationReview===true&&typeof service?.reviewDirectoryInvitation!=="function")||
+    (enableActivation===true&&(enableActivationReview!==true||typeof service?.activateInvitation!=="function")))throw new PilotAdminError("INVALID_CONFIGURATION");
   return async request=>{
     try{
       const url=new URL(request.url);
-      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
-      const inviting=url.pathname===INVITE_PATH;
+      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
+      const inviting=url.pathname===INVITE_PATH, reviewing=url.pathname===REVIEW_PATH, activating=url.pathname===ACTIVATE_PATH;
+      if((reviewing&&enableActivationReview!==true)||(activating&&enableActivation!==true))return reply(503,{error:"DISABLED"});
       if(inviting&&enableInvites!==true)return reply(503,{error:"DISABLED"});
       if(request.method!=="POST")return reply(405,{error:"METHOD_NOT_ALLOWED"});
       if(request.headers.get("origin")!==allowedOrigin)return reply(403,{error:"FORBIDDEN"});
@@ -50,18 +55,24 @@ export function createPilotAccountHttp({enabled=false,enableInvites=false,allowe
       const authorization=request.headers.get("authorization");
       if(typeof authorization!=="string"||!/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(authorization)||authorization.length>16400)return reply(401,{error:"AUTH_REQUIRED"});
       const input=await readLimited(request);
-      const keys=inviting?["requestId","targetId","requestedRole","email","displayName"]:["requestId","targetId","expectedRole"];
+      const keys=inviting?["requestId","targetId","requestedRole","email","displayName"]:reviewing?["targetId","requestedRole"]:activating?["requestId","targetId","requestedRole"]:["requestId","targetId","expectedRole"];
       if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==keys.length||
-        !keys.every(k=>Object.hasOwn(input,k))||typeof input.requestId!=="string"||!UUID.test(input.requestId)||
-        typeof input.targetId!=="string"||!/^\d{9}$/.test(input.targetId)||!ROLES.has(input[inviting?"requestedRole":"expectedRole"]))return reply(400,{error:"INVALID_REQUEST"});
+        !keys.every(k=>Object.hasOwn(input,k))||(!reviewing&&(typeof input.requestId!=="string"||!UUID.test(input.requestId)))||
+        typeof input.targetId!=="string"||!/^\d{9}$/.test(input.targetId)||!ROLES.has(input[inviting||reviewing||activating?"requestedRole":"expectedRole"]))return reply(400,{error:"INVALID_REQUEST"});
       if(inviting&&(typeof input.email!=="string"||input.email.length>254||
         !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)||typeof input.displayName!=="string"||
         input.displayName.trim().length<1||input.displayName.trim().length>120))return reply(400,{error:"INVALID_REQUEST"});
       const result=inviting
         ?await service.sendInvitation({origin:allowedOrigin,authorization,body:input})
+        :reviewing?await service.reviewDirectoryInvitation({origin:allowedOrigin,authorization,body:input})
+        :activating?await service.activateInvitation({origin:allowedOrigin,authorization,body:input})
         :await service.execute({origin:allowedOrigin,authorization,body:{operation:"deactivate",...input}});
-      const states=inviting?["linked_inactive","reconciliation_required"]:["deactivated","already_applied"];
+      const states=inviting?["linked_inactive","reconciliation_required"]:reviewing?["not_eligible","awaiting_confirmation","awaiting_password_proof","awaiting_session_revocation","ready_for_review","reconciliation_required"]:activating?["activated","already_activated","reconciliation_required"]:["deactivated","already_applied"];
       if(!states.includes(result?.state))return reply(503,{error:"OUTCOME_UNKNOWN"});
+      if(reviewing&&result.state!=="not_eligible"){
+        if(typeof result.requestId!=="string"||!UUID.test(result.requestId))return reply(503,{error:"OUTCOME_UNKNOWN"});
+        return reply(200,{state:result.state,requestId:result.requestId});
+      }
       return reply(200,{state:result.state});
     }catch(error){
       // Only reviewed codes; never forward upstream responses, stack traces or IDs.

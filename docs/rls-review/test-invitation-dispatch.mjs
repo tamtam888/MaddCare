@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
-import {createPilotAccountHttp,INVITE_PATH} from '../../server/pilotAccountHttp.js';
+import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -435,6 +435,50 @@ try {
     assert.deepEqual(await (await callInvite(s,b)).json(),{state:'reconciliation_required'});
     assert.equal(invites,before+1);
     assert.deepEqual(await rows('select active from public.profiles where national_id=$1',[b.targetId]),[]);
+  });
+  const reviewHttp=createPilotAccountHttp({enabled:true,enableActivationReview:true,enableActivation:true,allowedOrigin:origin,service:activation});
+  const callActivation=(path,authorization,b,handler=reviewHttp)=>handler(new Request(origin+path,{
+    method:'POST',headers:{origin,authorization,'content-type':'application/json'},body:JSON.stringify(b)
+  }));
+  const pendingTarget={targetId:inviteBody.targetId,requestedRole:inviteBody.requestedRole};
+  await test('directory recovers only original authorized administrator invitation after reload',async()=>{
+    const r=await callActivation(REVIEW_PATH,s,pendingTarget);
+    assert.deepEqual(await r.json(),{state:'awaiting_confirmation',requestId:inviteBody.requestId});
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,m,pendingTarget)).json(),{state:'not_eligible'});
+    assert.equal((await callActivation(REVIEW_PATH,a,pendingTarget)).status,403);
+    assert.equal((await callActivation(REVIEW_PATH,s,{...pendingTarget,requestedRole:'admin'})).status,403);
+    assert.equal((await callActivation(REVIEW_PATH,s,{...pendingTarget,requestId:inviteBody.requestId})).status,400);
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,s,{targetId:id(3),requestedRole:'therapist'})).json(),{state:'not_eligible'});
+    await db.exec('set role authenticated');
+    await assert.rejects(q('select medicalcare_private.review_directory_invitation($1,$2)',[pendingTarget.targetId,'therapist']),e=>e.code==='42501');
+    await db.exec('reset role');
+  });
+  await test('activation stays independently disabled; unconfirmed or mismatched request rejected',async()=>{
+    const disabled=createPilotAccountHttp({enabled:true,enableActivationReview:true,allowedOrigin:origin,service:activation});
+    const before=activationUpdates;
+    assert.equal((await callActivation(ACTIVATE_PATH,s,{...pendingTarget,requestId:inviteBody.requestId},disabled)).status,503);
+    assert.equal((await callActivation(ACTIVATE_PATH,s,{...pendingTarget,requestId:inviteBody.requestId})).status,403);
+    assert.equal((await callActivation(ACTIVATE_PATH,s,{...pendingTarget,requestId:request(99)})).status,403);
+    assert.equal(activationUpdates,before);
+  });
+  const {u:reviewUid,b:reviewRequest}=await freshCandidate(42);
+  const reviewTarget={targetId:reviewRequest.targetId,requestedRole:reviewRequest.requestedRole};
+  await test('directory ready state is not authorization: new session after status blocks final activation',async()=>{
+    const before=activationUpdates;
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,s,reviewTarget)).json(),{state:'ready_for_review',requestId:reviewRequest.requestId});
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(95),reviewUid]);
+    assert.equal((await callActivation(ACTIVATE_PATH,s,reviewRequest)).status,403);
+    assert.equal(activationUpdates,before);
+    assert.equal(await activeProfile(reviewUid),false);
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,s,reviewTarget)).json(),{state:'awaiting_session_revocation',requestId:reviewRequest.requestId});
+    await q('delete from auth.sessions where user_id=$1',[reviewUid]);
+  });
+  await test('HTTP confirmation activates verified account; subsequent review cannot reactivate it',async()=>{
+    const r=await callActivation(ACTIVATE_PATH,s,reviewRequest);
+    assert.deepEqual(await r.json(),{state:'activated'});
+    assert.equal(await activeProfile(reviewUid),true);
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,s,reviewTarget)).json(),{state:'not_eligible'});
+    assert.deepEqual(await (await callActivation(REVIEW_PATH,s,{targetId:id(40),requestedRole:'therapist'})).json(),{state:'reconciliation_required',requestId:request(10)});
   });
   console.log(`${count} synthetic invitation-dispatch, readiness and finalization assertions passed.`);
 } finally {await db.close();}

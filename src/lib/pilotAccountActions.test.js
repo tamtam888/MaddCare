@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const f=vi.hoisted(()=>({identity:vi.fn(),verify:vi.fn(),session:vi.fn()}));
 vi.mock("./supabase",()=>({supabase:{auth:{getSession:f.session}}}));
 vi.mock("./pilotSession",()=>({syntheticAuth:false,requirePilotIdentity:f.identity,verifyPilotSession:f.verify}));
-import {deactivatePilotAccount,mayDeactivate,invitePilotAccount,mayInvite} from "./pilotAccountActions";
+import {deactivatePilotAccount,mayDeactivate,invitePilotAccount,mayInvite,reviewPilotInvitation,activatePilotInvitation,mayReview} from "./pilotAccountActions";
 const actor={userId:"synthetic-actor",therapistId:"100000001",role:"system_admin"};
 const target={idNumber:"100000002",role:"therapist",active:true};
 const requestId="00000000-0000-4000-8000-000000000001";
@@ -80,5 +80,32 @@ describe("secure invitation client",()=>{
     expect(url).toBe("/api/pilot/accounts/invite");
     expect(JSON.parse(options.body)).toEqual({...invitation,email:"dummy@example.invalid"});
     await expect(invitePilotAccount(invitation)).rejects.toThrow("OUTCOME_UNKNOWN");
+  });
+});
+
+describe("directory activation controls",()=>{
+  const pending={...target,active:false};
+  beforeEach(()=>{vi.stubEnv("VITE_PILOT_ACTIVATION_REVIEW_ENABLED","true");vi.stubEnv("VITE_PILOT_ACTIVATION_ENABLED","true");});
+  it("review rejects active/self/privileged target and activation independently disabled",async()=>{
+    expect(mayReview(actor,pending)).toBe(true);
+    expect(mayReview(actor,target)).toBe(false);
+    expect(mayReview(actor,{...pending,role:"admin"})).toBe(false);
+    vi.stubEnv("VITE_PILOT_ACTIVATION_ENABLED","false");
+    await expect(activatePilotInvitation({requestId,target:pending})).rejects.toThrow("DISABLED");
+    await expect(reviewPilotInvitation(target)).rejects.toThrow("FORBIDDEN");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("review obtains server reference, activation submits exact target and reference; no client proof",async()=>{
+    fetcher.mockResolvedValueOnce(reply({state:"ready_for_review",requestId})).mockResolvedValueOnce(reply({state:"activated"}));
+    await expect(reviewPilotInvitation(pending)).resolves.toEqual({state:"ready_for_review",requestId});
+    expect(fetcher.mock.calls[0][0]).toBe("/api/pilot/accounts/invitation-review");
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({targetId:pending.idNumber,requestedRole:"therapist"});
+    await expect(activatePilotInvitation({requestId,target:pending})).resolves.toBe("activated");
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({requestId,targetId:pending.idNumber,requestedRole:"therapist"});
+  });
+  it("invalid server review reference cannot be used",async()=>{
+    fetcher.mockResolvedValue(reply({state:"ready_for_review",requestId:"bogus"}));
+    await expect(reviewPilotInvitation(pending)).rejects.toThrow("OUTCOME_UNKNOWN");
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });

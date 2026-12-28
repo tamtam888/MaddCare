@@ -120,4 +120,34 @@ begin
 end $$;
 revoke all on function medicalcare_private.claim_invitation_activation(uuid,text,text),medicalcare_private.finish_invitation_activation(uuid,text,text) from public,anon,authenticated;
 grant execute on function medicalcare_private.claim_invitation_activation(uuid,text,text),medicalcare_private.finish_invitation_activation(uuid,text,text) to medicalcare_account_operator;
+-- Recover the pending request from the existing directory after reload.
+-- Never returns email, Auth UID, proof details or another admin's request.
+create function medicalcare_private.review_directory_invitation(p_id text,p_role text)
+returns jsonb language plpgsql security definer set search_path=''
+as $$
+declare a record; r medicalcare_private.account_change_requests; x record; v_state text;
+begin
+  lock table public.profiles in share row exclusive mode;
+  select * into a from medicalcare_private.actor();
+  if auth.uid() is null or a.actor_role is null or a.actor_role not in ('admin','system_admin')
+    or p_id is null or p_id !~ '^[0-9]{9}$' or p_role is null or p_role not in ('therapist','admin','system_admin')
+    or (a.actor_role='system_admin' and p_role<>'therapist') or a.therapist_id=p_id
+    then raise exception 'Verified invitation administrator required' using errcode='42501'; end if;
+  select * into r from medicalcare_private.account_change_requests where national_id=p_id and action='invite'
+    and requested_role=p_role and actor_uid=auth.uid() and state='linked_inactive';
+  if not found or not exists(select 1 from public.profiles p where p.auth_user_id=r.target_uid
+    and p.national_id=p_id and p.role=p_role and p.active is false) then
+    return jsonb_build_object('state','not_eligible');
+  end if;
+  r:=medicalcare_private.activation_request(r.request_id,p_id,p_role);
+  select * into x from medicalcare_private.invitation_activation where request_id=r.request_id;
+  if found then
+    if x.activated_at is not null then return jsonb_build_object('state','not_eligible'); end if;
+    return jsonb_build_object('state','reconciliation_required','requestId',r.request_id);
+  end if;
+  v_state:=medicalcare_private.inspect_invitation_activation(r.request_id,p_id,p_role);
+  return jsonb_build_object('state',v_state,'requestId',r.request_id);
+end $$;
+revoke all on function medicalcare_private.review_directory_invitation(text,text) from public,anon,authenticated;
+grant execute on function medicalcare_private.review_directory_invitation(text,text) to medicalcare_account_operator;
 commit;

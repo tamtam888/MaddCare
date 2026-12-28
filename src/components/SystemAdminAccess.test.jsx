@@ -227,3 +227,55 @@ describe("opt-in secure invitation directory",()=>{
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("opt-in administrator activation review",()=>{
+  const reference="00000000-0000-4000-8000-000000000099";
+  const pending={national_id:"100000090",full_name:"Pending Synthetic Therapist",role:"therapist",active:false};
+  const prepare=async({activate=true,he=false}={})=>{
+    rows.push({...pending});
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");vi.stubEnv("VITE_PILOT_ACTIVATION_REVIEW_ENABLED","true");
+    vi.stubEnv("VITE_PILOT_ACTIVATION_ENABLED",activate?"true":"false");
+    vi.spyOn(window,"confirm").mockReturnValue(true);
+    if(he)localStorage.setItem("mc_ui_lang","he");
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    const button=await screen.findByRole("button",{name:he?"בדיקת הפעלה":"Check activation"});
+    expect(screen.getAllByRole("button",{name:he?"בדיקת הפעלה":"Check activation"})).toHaveLength(1);
+    fireEvent.click(button);
+  };
+  const json=(body)=>new Response(JSON.stringify(body),{headers:{"Content-Type":"application/json"}});
+  it("pending proof shows waiting status, never exposes activation",async()=>{
+    const fetcher=vi.fn().mockResolvedValue(json({state:"awaiting_password_proof",requestId:reference}));
+    vi.stubGlobal("fetch",fetcher);await prepare();
+    expect(await screen.findByText(/Awaiting verified password login/)).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"Approve activation"})).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("review-only feature offers no activation even when ready",async()=>{
+    vi.stubGlobal("fetch",vi.fn().mockResolvedValue(json({state:"ready_for_review",requestId:reference})));
+    await prepare({activate:false,he:true});
+    expect(await screen.findByText(/מוכן לאישור מנהל/)).toBeInTheDocument();
+    expect(screen.queryByRole("button",{name:"אישור הפעלה"})).not.toBeInTheDocument();
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+  it("ready plus explicit confirmation activates only selected profile and refreshes directory",async()=>{
+    const fetcher=vi.fn().mockResolvedValueOnce(json({state:"ready_for_review",requestId:reference})).mockImplementationOnce(async()=>{
+      rows[3].active=true;return json({state:"activated"});
+    });
+    vi.stubGlobal("fetch",fetcher);await prepare();
+    const approve=await screen.findByRole("button",{name:"Approve activation"});fireEvent.click(approve);
+    expect(await screen.findByText("Account activated. A new sign-in is required.")).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({requestId:reference,targetId:pending.national_id,requestedRole:"therapist"});
+    expect(screen.queryByRole("button",{name:"Check activation"})).not.toBeInTheDocument();
+    expect(f.usePatients).not.toHaveBeenCalled();
+  });
+  it("uncertain activation holds subsequent actions, shows reference and does not optimistically activate",async()=>{
+    const fetcher=vi.fn().mockResolvedValueOnce(json({state:"ready_for_review",requestId:reference})).mockResolvedValueOnce(json({state:"reconciliation_required"}));
+    vi.stubGlobal("fetch",fetcher);await prepare();
+    fireEvent.click(await screen.findByRole("button",{name:"Approve activation"}));
+    expect(await screen.findByText(/The outcome is uncertain/)).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Check activation"})).toBeDisabled();
+    expect(rows[3].active).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});

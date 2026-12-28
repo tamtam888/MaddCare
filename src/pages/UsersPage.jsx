@@ -25,7 +25,7 @@ function copyInvite(therapist) {
 }
 import { useLanguage } from "../i18n/LanguageContext";
 import { syntheticAuth } from "../lib/pilotSession.js";
-import { deactivatePilotAccount, invitePilotAccount, mayDeactivate, mayInvite, pilotAccountActionsEnabled, pilotInvitationsEnabled } from "../lib/pilotAccountActions";
+import { deactivatePilotAccount, invitePilotAccount, reviewPilotInvitation, activatePilotInvitation, mayDeactivate, mayInvite, mayReview, pilotAccountActionsEnabled, pilotInvitationsEnabled, pilotActivationReviewEnabled, pilotActivationEnabled } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -336,6 +336,8 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const { t, lang } = useLanguage();
   const secureActions = pilotAccountActionsEnabled() && canViewDirectory;
   const secureInvites = pilotInvitationsEnabled() && canViewDirectory;
+  const secureReview = pilotActivationReviewEnabled() && canViewDirectory;
+  const secureActivation = pilotActivationEnabled() && canViewDirectory;
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
@@ -356,6 +358,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const [accountNotice,setAccountNotice] = useState(null);
   const [accountHold,setAccountHold] = useState(false);
   const [inviteRole,setInviteRole] = useState("therapist");
+  const [accountReview,setAccountReview] = useState(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -489,7 +492,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     const requestId=globalThis.crypto.randomUUID();
     accountBusy.current=true;
     setAccountPending(true);
-    setAccountNotice(null);
+    setAccountNotice(null);setAccountReview(null);
     try {
       await deactivatePilotAccount({requestId,target});
       try {
@@ -514,7 +517,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
 
   function openInvitation(){
     if(!secureInvites||accountBusy.current||accountHold||loadFailed)return;
-    setDraft(defaultDraft());setInviteRole("therapist");setMode("invite");
+    setDraft(defaultDraft());setInviteRole("therapist");setMode("invite");setAccountReview(null);
     setErrors({});setIsModalOpen(true);
   }
 
@@ -546,6 +549,42 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     }finally{
       setDraft(defaultDraft());setIsModalOpen(false);accountBusy.current=false;setAccountPending(false);
     }
+  }
+
+  async function onReviewInvitation(target){
+    if(!secureReview||accountBusy.current||accountHold||loadFailed||!mayReview({role,therapistId},target))return;
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setAccountReview(null);
+    try{
+      const review=await reviewPilotInvitation(target);
+      setAccountReview({...review,targetId:target.idNumber,role:target.role,displayName:target.fullName});
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"REVIEW_FAILED";
+      setAccountNotice({code});
+    }finally{accountBusy.current=false;setAccountPending(false);}
+  }
+
+  async function onActivateInvitation(){
+    const selected=accountReview;
+    const target=items.find(item=>item.idNumber===selected?.targetId&&item.role===selected?.role);
+    if(!secureActivation||accountBusy.current||accountHold||loadFailed||selected?.state!=="ready_for_review"||
+      !selected.requestId||!mayReview({role,therapistId},target))return;
+    if(!window.confirm(lang==="he"?"לאשר הפעלת חשבון לפי ההרשאה המוצגת?":"Approve activation with the displayed role?"))return;
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setAccountReview(null);
+    try{
+      const state=await activatePilotInvitation({requestId:selected.requestId,target});
+      if(!["activated","already_activated"].includes(state))throw Error("OUTCOME_UNKNOWN");
+      try{
+        const list=await getAllTherapists();
+        if(!Array.isArray(list)||!list.some(item=>item.idNumber===target.idNumber&&item.role===target.role&&item.active===true))throw Error();
+        setItems(list.map(normalizeTherapistRecord));setAccountNotice({code:"ACTIVATED"});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);setAccountNotice({code:"ACTIVATION_RELOAD_REQUIRED",requestId:selected.requestId});
+      }
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId:selected.requestId});
+    }finally{accountBusy.current=false;setAccountPending(false);}
   }
 
   function onBlurNormalize(field) {
@@ -725,8 +764,11 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
           <p className="patients-page-subtitle">{pageSubtitle}</p>
           {loadFailed && <p role="alert">{lang === "he" ? "לא ניתן לאמת את רשימת המשתמשים. נסו להתחבר מחדש." : "Unable to verify the user directory. Please sign in again."}</p>}
           {!syntheticAuth && !secureActions && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
-          {secureActions && accountNotice && <p role={["DEACTIVATED","INVITED"].includes(accountNotice.code)?"status":"alert"}>
+          {secureActions && accountNotice && <p role={["DEACTIVATED","INVITED","ACTIVATED"].includes(accountNotice.code)?"status":"alert"}>
             {({
+              ACTIVATED:lang==="he"?"החשבון הופעל. נדרשת התחברות חדשה.":"Account activated. A new sign-in is required.",
+              ACTIVATION_RELOAD_REQUIRED:lang==="he"?"השרת אישר את הפעולה, אך החשבון לא אומת כפעיל. אין לנסות שוב לפני בדיקה.":"The server confirmed the operation, but active status could not be verified. Do not retry before reconciliation.",
+              REVIEW_FAILED:lang==="he"?"לא ניתן לאמת את מצב ההזמנה.":"Unable to verify invitation status.",
               INVITED:lang==="he"?"ההזמנה נרשמה. החשבון ממתין להפעלה באישור מנהל.":"Invitation recorded. The account awaits administrator activation.",
               INVITE_RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההזמנה, אך הרשימה לא אומתה. התחברו מחדש לפני פעולה נוספת.":"The server confirmed the invitation, but the directory could not be verified. Sign in again before another action.",
               DEACTIVATED:lang==="he"?"החשבון הושבת. תיקי המטופלים נשמרו.":"Account deactivated. Patient records were preserved.",
@@ -736,6 +778,19 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
             })[accountNotice.code] || (lang==="he"?"הפעולה לא אושרה.":"The action was not authorized.")}
             {accountNotice.requestId && <> {lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountNotice.requestId}</bdi></>}
           </p>}
+          {secureReview&&accountReview&&<div role="status">
+            <p><bdi>{accountReview.displayName}</bdi> ({({therapist:lang==="he"?"מטפל":"Therapist",admin:lang==="he"?"מנהל קליני":"Clinical administrator",system_admin:lang==="he"?"מנהל תפעולי":"System administrator"})[accountReview.role]}): {({
+              not_eligible:lang==="he"?"אין הזמנה ממתינה שניתן להפעיל.":"No eligible pending invitation.",
+              awaiting_confirmation:lang==="he"?"ממתין לאישור הדוא״ל.":"Awaiting email confirmation.",
+              awaiting_password_proof:lang==="he"?"ממתין לאימות התחברות בסיסמה.":"Awaiting verified password login.",
+              awaiting_session_revocation:lang==="he"?"ממתין לסיום התחברויות קודמות.":"Awaiting session revocation.",
+              ready_for_review:lang==="he"?"מוכן לאישור מנהל.":"Ready for administrator approval.",
+              reconciliation_required:lang==="he"?"נדרשת בדיקה לפני פעולה נוספת.":"Reconciliation required before another action.",
+            })[accountReview.state]}</p>
+            {secureActivation&&accountReview.state==="ready_for_review"&&<button type="button" className="patients-toolbar-button"
+              disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>
+              {lang==="he"?"אישור הפעלה":"Approve activation"}</button>}
+          </div>}
         </div>
 
         <div className="patients-page-header-actions">
@@ -856,6 +911,9 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                     system_admin: lang === "he" ? "מנהל תפעולי" : "System administrator",
                   })[usr.role] || (lang === "he" ? "לא מזוהה" : "Unknown")}</td>}
                   <td className="users-row-actions">
+                    {secureReview&&mayReview({role,therapistId},usr)&&<button type="button" className="patients-toolbar-button"
+                      disabled={accountPending||accountHold||loadFailed} onClick={()=>void onReviewInvitation(usr)}>
+                      {lang==="he"?"בדיקת הפעלה":"Check activation"}</button>}
                     {secureActions && mayDeactivate({role,therapistId},usr) &&
                       <button type="button" className="patients-toolbar-button" disabled={accountPending||accountHold||loadFailed}
                         onClick={()=>void onDeactivate(usr)}

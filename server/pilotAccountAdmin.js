@@ -275,6 +275,24 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       return state;
     });
   }
+  // Resolve a reference after a directory reload, never by email or Auth UID.
+  async function reviewDirectoryInvitation({origin,authorization,body}={}) {
+    require(enableActivationReview===true,"DISABLED");
+    require(body&&typeof body==="object"&&!Array.isArray(body)&&Object.keys(body).length===2&&
+      ["targetId","requestedRole"].every(k=>Object.hasOwn(body,k))&&validId(body.targetId)&&validRole(body.requestedRole),"INVALID_REQUEST");
+    const identity=await authorize(origin,authorization,{operation:"reserve_invitation",targetId:body.targetId,requestedRole:body.requestedRole});
+    let reference;
+    const result=await transaction(identity,async client=>{
+      const response=await client.query("select medicalcare_private.review_directory_invitation($1,$2) as result",[body.targetId,body.requestedRole]);
+      const value=response.rows?.[0]?.result;
+      require(value&&["not_eligible","awaiting_confirmation","awaiting_password_proof","awaiting_session_revocation","ready_for_review","reconciliation_required"].includes(value.state),"INVALID_DATABASE_RESPONSE");
+      if(value.state!=="not_eligible"){
+        require(validUuid(value.requestId),"INVALID_DATABASE_RESPONSE");reference=value.requestId;
+      }
+      return value.state;
+    });
+    return reference?{state:result.state,requestId:reference}:result;
+  }
   // The claim transaction commits before the Auth side effect. Only a
   // successful recheck can open the profile. Never blindly retry the provider.
   async function activateInvitation({origin,authorization,body}={}) {
@@ -307,5 +325,5 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       });
     } catch { throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED"); }
   }
-  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,activateInvitation});
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation});
 }
