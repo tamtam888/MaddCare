@@ -7,7 +7,7 @@ import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
 
 import PrivacyGate from "./components/PrivacyGate";
 import InviteAcceptancePage from "./pages/InviteAcceptancePage";
-import { isInvitePath } from "./lib/pilotInviteAcceptance";
+import { isInvitePath, isInviteProofPath, inviteAcceptanceEnabled, inviteProofEnabled } from "./lib/pilotInviteAcceptance";
 import PilotAccessGate from "./components/PilotAccessGate";
 import { isPilotLoggedIn, currentPilotIdentity, syntheticAuth, signOutPilot } from "./lib/pilotSession";
 
@@ -492,8 +492,13 @@ function SystemAdminApp() {
 
 export default function App() {
   const location = useLocation();
-  if (isInvitePath(location.pathname)) return <LanguageProvider><InviteAcceptancePage
-    enabled={!syntheticAuth && import.meta.env.VITE_PILOT_INVITE_ACCEPT_ENABLED === "true"}/></LanguageProvider>;
+  if (isInvitePath(location.pathname) || isInviteProofPath(location.pathname)) {
+    const proofMode=isInviteProofPath(location.pathname);
+    const acceptEnabled=inviteAcceptanceEnabled(syntheticAuth);
+    const proofEnabled=inviteProofEnabled(syntheticAuth);
+    return <LanguageProvider><InviteAcceptancePage key={proofMode?"proof":"accept"} proofMode={proofMode}
+      proofEnabled={proofEnabled} enabled={proofMode?proofEnabled:acceptEnabled}/></LanguageProvider>;
+  }
   if (syntheticAuth) return <ClinicalApp />;
   return <PilotAccessGate renderApp={identity =>
     identity.role === "system_admin"

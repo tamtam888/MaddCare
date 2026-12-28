@@ -1,3 +1,4 @@
+import { INVITE_PROOF_PATH, inviteProofEnabled } from "../lib/pilotInviteAcceptance";
 import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { signInPilot, syntheticAuth } from "../lib/pilotSession.js";
@@ -168,6 +169,7 @@ export default function LoginPage() {
             {submitting ? t('signingIn') : t('signIn')}
           </button>
         </form>
+        {inviteProofEnabled(syntheticAuth)&&<div className="login-form"><a href={INVITE_PROOF_PATH}>{lang==="he"?"אימות התחברות לחשבון חדש":"Verify sign-in for a new account"}</a></div>}
       </div>
     </div>
   );

@@ -1,9 +1,14 @@
 import { createClient } from "@supabase/supabase-js";
 
 const PATH = "/auth/accept-invite";
+export const INVITE_PROOF_PATH = "/auth/verify-invite-password";
+const PROOF_API = "/api/pilot/accounts/invitation-password-proof";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES = ["therapist","admin","system_admin"];
 export const isInvitePath = pathname => pathname === PATH || pathname === PATH + "/";
+export const isInviteProofPath = pathname => pathname === INVITE_PROOF_PATH || pathname === INVITE_PROOF_PATH + "/";
+export const inviteAcceptanceEnabled = synthetic => !synthetic && import.meta.env.VITE_PILOT_INVITE_ACCEPT_ENABLED === "true";
+export const inviteProofEnabled = synthetic => inviteAcceptanceEnabled(synthetic) && import.meta.env.VITE_PILOT_INVITE_PROOF_ENABLED === "true";
 
 // The explicitly configured invite email uses a fragment, not a query or a
 // bearer/refresh token. Nothing is exchanged until the user presses Verify.
@@ -104,4 +109,54 @@ export function createInviteAcceptance({ factory = createInviteClient, now = Dat
     finally { closed=true; busy=false; await release(); }
   }
   return Object.freeze({begin,setPassword,close});
+}
+
+// Fresh isolated password login, followed by a server-verified pending-account
+// proof. No clinical session or browser identity latch is touched.
+export function createInvitePasswordProof({factory=createInviteClient,fetcher=globalThis.fetch,now=Date.now}={}){
+  let closed=false,started=false;
+  function close(){closed=true;}
+  async function submit(email,password){
+    if(closed||started||typeof email!=="string"||email.length>254||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!passwordIsValid(password,password))return "invalid";
+    started=true;
+    let client,globalDone=false,submitted=false;
+    try{
+      client=factory();
+      const login=await client.auth.signInWithPassword({email,password});
+      const session=login.data?.session;
+      if(login.error||!session||closed)return "invalid";
+      const verified=await client.auth.getUser(session.access_token);
+      const identity=verifiedIdentity(verified.data?.user,session,now);
+      if(verified.error||!identity||closed||
+        verified.data.user.email?.toLowerCase()!==email.toLowerCase())return "invalid";
+      const sameSession=async()=>{
+        const latest=await client.auth.getSession();
+        return !closed&&!latest.error&&latest.data?.session?.access_token===session.access_token&&
+          latest.data?.session?.user?.id===identity.uid;
+      };
+      if(!await sameSession())return "invalid";
+      submitted=true;
+      const response=await fetcher(PROOF_API,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
+        body:"{}",credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
+      if(!response.ok||!response.headers.get("content-type")?.startsWith("application/json"))return "reconciliation_required";
+      const body=await response.json();
+      if(body?.state!=="password_proof_recorded"||Object.keys(body).length!==1||closed)return "reconciliation_required";
+      // A successful proof is not activation. Recheck verified pending identity
+      // again before requesting revocation of all of THIS account's sessions.
+      const check=await client.auth.getUser(session.access_token);
+      if(check.error||!same(identity,verifiedIdentity(check.data?.user,session,now))||!await sameSession())return "reconciliation_required";
+      const logout=await client.auth.signOut({scope:"global"});
+      if(!logout||logout.error||closed)return "reconciliation_required";
+      globalDone=true;
+      return "proof_recorded_pending_review";
+    }catch{return submitted?"reconciliation_required":"invalid";}
+    finally{
+      closed=true;
+      if(client&&!globalDone){
+        try{await client.auth.signOut({scope:"local"});}catch{/* discard isolated session */}
+      }
+    }
+  }
+  return Object.freeze({submit,close});
 }

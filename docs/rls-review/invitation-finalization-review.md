@@ -54,9 +54,10 @@ and cross-service security must be rehearsed on an approved dummy-data
 environment. The provider API and DB are not one atomic transaction;
 an authorized operator reconciliation workflow is necessary. The session
 cutoff is a DB clock observation, not proof of exact provider token issuance.
-Verify actual session creation times and revocation. The password-proof UI,
-global sign-out, endpoint wiring, provider configuration, user-directory
-controls, operator reconciliation, integration ownership, role-change
+Verify actual session creation times and revocation. The password-proof UI and
+HTTP boundary are now implemented as an opt-in isolated candidate: see below.
+Live endpoint mounting, provider configuration, operator reconciliation,
+integration ownership, role-change
 finalization and cancellation are not completed here. The existing request
 reservation is retained for audit; a later reviewed lifecycle change must
 enable subsequent role-change requests for activated invitees without
@@ -80,3 +81,27 @@ fixture now derives earlier, equal and later session times deterministically
 from the recorded cutoff and tests the missing timestamp too. The strict
 SQL comparison remains unchanged. Verify actual provider clock precision
 and logout/re-login behavior during staging.
+
+## Fresh password proof (isolated candidate)
+
+The existing invite acceptance screen links to its password verification
+mode at /auth/verify-invite-password after saving a password. The normal
+login also offers the link only when both VITE_PILOT_INVITE_ACCEPT_ENABLED
+and VITE_PILOT_INVITE_PROOF_ENABLED are explicitly true and synthetic login
+is disabled. No clinical route or normal Auth session is mounted in this
+mode. The user supplies email and password to the separate nonpersistent
+Supabase Auth client. The dedicated same-origin POST
+/api/pilot/accounts/invitation-password-proof accepts only an empty JSON
+object and the new access token; the server authenticates the JWT via
+the fixed provider and records the existing private SQL proof. Independent
+HTTP enablePasswordProof and enableActivationReview opt-ins are required.
+The password, request ID, role and target ID are not sent to this endpoint.
+After confirmed proof, the UI rechecks the same inactive identity and
+requests global sign-out for that account only, as disclosed before submit.
+The UI never asserts that all provider sessions were removed or that the
+account is active. Failures stop without retrying or granting access.
+The administrator's existing readiness check and activation transaction
+still require absence of sessions and a valid proof. Mock provider/HTTP
+tests and disposable PGlite cover rejection, success and isolation.
+Actual provider sign-out semantics and the approved dedicated server
+pool, API mounting, rate limits and real Auth tests remain release gates.

@@ -113,9 +113,20 @@ describe("directory-only administrator, synthetic authenticated profile", () => 
   });
 });
 
-it("keeps the disabled invitation callback outside all verified clinical and directory routes",()=>{
-  render(<MemoryRouter initialEntries={["/auth/accept-invite"]}><App/></MemoryRouter>);
+it.each(["/auth/accept-invite","/auth/verify-invite-password"])("keeps disabled invitation route %s outside all verified clinical and directory routes",path=>{
+  render(<MemoryRouter initialEntries={[path]}><App/></MemoryRouter>);
   expect(screen.getByRole("alert")).toHaveTextContent("Invitation acceptance is not enabled");
+  expect(f.usePatients).not.toHaveBeenCalled();
+  expect(f.getSession).not.toHaveBeenCalled();
+  expect(f.from).not.toHaveBeenCalled();
+});
+
+it("enabled pending password screen bypasses the clinical login and directory",()=>{
+  vi.stubEnv("VITE_PILOT_INVITE_ACCEPT_ENABLED","true");
+  vi.stubEnv("VITE_PILOT_INVITE_PROOF_ENABLED","true");
+  render(<MemoryRouter initialEntries={["/auth/verify-invite-password"]}><App/></MemoryRouter>);
+  expect(screen.getByLabelText("Email address")).toBeInTheDocument();
+  expect(screen.getByLabelText("Password")).toBeInTheDocument();
   expect(f.usePatients).not.toHaveBeenCalled();
   expect(f.getSession).not.toHaveBeenCalled();
   expect(f.from).not.toHaveBeenCalled();

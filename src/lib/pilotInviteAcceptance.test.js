@@ -1,5 +1,5 @@
 import {describe,it,expect,vi} from "vitest";
-import {createInviteAcceptance,createInviteClient,readInviteHash,passwordIsValid} from "./pilotInviteAcceptance";
+import {createInviteAcceptance,createInvitePasswordProof,createInviteClient,readInviteHash,passwordIsValid} from "./pilotInviteAcceptance";
 
 const token="synthetic_token_hash_for_test";
 const uid="00000000-0000-4000-8000-000000000001";
@@ -108,5 +108,70 @@ describe("invite callback and isolated Auth session",()=>{
     expect(await pending).toBe("invalid");
     expect(f.auth.updateUser).not.toHaveBeenCalled();
     expect(f.auth.signOut).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("pending invitation fresh password proof",()=>{
+  const email="pending@example.invalid";
+  const pending={...user,email};
+  const proofSession={...session,user:pending};
+  const success=()=>new Response(JSON.stringify({state:"password_proof_recorded"}),{headers:{"content-type":"application/json"}});
+  function proofFixture(){
+    const auth={signInWithPassword:vi.fn(async()=>({data:{session:proofSession}})),getUser:vi.fn(async()=>({data:{user:pending}})),
+      getSession:vi.fn(async()=>({data:{session:proofSession}})),signOut:vi.fn(async()=>({error:null}))};
+    const factory=vi.fn(()=>({auth})),fetcher=vi.fn(async()=>success());
+    return {auth,factory,fetcher,flow:createInvitePasswordProof({factory,fetcher,now})};
+  }
+  it("sends only the new isolated bearer and empty body, then requests global sign-out",async()=>{
+    const f=proofFixture();
+    expect(f.factory).not.toHaveBeenCalled();
+    expect(await f.flow.submit(email,password)).toBe("proof_recorded_pending_review");
+    expect(f.auth.signInWithPassword).toHaveBeenCalledExactlyOnceWith({email,password});
+    expect(f.fetcher).toHaveBeenCalledExactlyOnceWith("/api/pilot/accounts/invitation-password-proof",expect.objectContaining({
+      method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
+      body:"{}",credentials:"omit",redirect:"error",cache:"no-store"}));
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"global"});
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+  });
+  it.each([
+    {...pending,app_metadata:{...pending.app_metadata,medicalcare_active:true}},
+    {...pending,email:"different@example.invalid"},
+    {...pending,app_metadata:{}},
+    {...pending,id:"00000000-0000-4000-8000-000000000009"},
+  ])("never submits or globally signs out an active, mismatched or unverified user",async invalid=>{
+    const f=proofFixture();f.auth.getUser.mockResolvedValueOnce({data:{user:invalid}});
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
+  });
+  it("refuses a changed isolated session before sending proof",async()=>{
+    const f=proofFixture();f.auth.getSession.mockResolvedValueOnce({data:{session:{...session,access_token:"changed"}}});
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+    expect(f.fetcher).not.toHaveBeenCalled();
+  });
+  it("rejects a changed pending identity after proof without global signout",async()=>{
+    const f=proofFixture();f.auth.getUser.mockResolvedValueOnce({data:{user:pending}}).mockResolvedValueOnce({data:{user:{...pending,app_metadata:{...pending.app_metadata,medicalcare_active:true}}}});
+    expect(await f.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
+  });
+  it("ambiguous proof never retries or claims readiness",async()=>{
+    const f=proofFixture();f.fetcher.mockRejectedValueOnce(Error("synthetic private error"));
+    expect(await f.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+    expect(f.fetcher).toHaveBeenCalledTimes(1);
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
+  });
+  it("global logout failure requires review and local cleanup",async()=>{
+    const f=proofFixture();f.auth.signOut.mockResolvedValueOnce({error:Error("synthetic")});
+    expect(await f.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(f.auth.signOut.mock.calls).toEqual([[{scope:"global"}],[{scope:"local"}]]);
+  });
+  it("cancel during password login never submits any proof",async()=>{
+    const f=proofFixture();let deliver;
+    f.auth.signInWithPassword.mockReturnValueOnce(new Promise(resolve=>{deliver=resolve;}));
+    const result=f.flow.submit(email,password);f.flow.close();deliver({data:{session:proofSession}});
+    expect(await result).toBe("invalid");
+    expect(f.fetcher).not.toHaveBeenCalled();
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
   });
 });

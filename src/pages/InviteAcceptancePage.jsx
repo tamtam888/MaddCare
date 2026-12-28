@@ -1,18 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
-import { createInviteAcceptance, readInviteHash, passwordIsValid } from "../lib/pilotInviteAcceptance";
+import { createInviteAcceptance, createInvitePasswordProof, INVITE_PROOF_PATH, readInviteHash, passwordIsValid } from "../lib/pilotInviteAcceptance";
 import "./LoginPage.css";
 
-export default function InviteAcceptancePage({enabled=false, createController=createInviteAcceptance}) {
+export default function InviteAcceptancePage({enabled=false, proofMode=false, proofEnabled=false, createController=createInviteAcceptance, createProofController=createInvitePasswordProof}) {
   const {lang,dir,setLang}=useLanguage();
   const he=lang==="he";
   const token=useRef(enabled ? readInviteHash(window.location) : null);
   const controller=useRef(null);
   const mounted=useRef(false);
   const work=useRef(false);
-  const [state,setState]=useState(()=>!enabled?"disabled":token.current?"ready":"invalid");
+  const [state,setState]=useState(()=>!enabled?"disabled":proofMode?"proof":token.current?"ready":"invalid");
   const [password,setPassword]=useState("");
   const [repeat,setRepeat]=useState("");
+  const [email,setEmail]=useState("");
   useEffect(()=>{
     mounted.current=true;
     // Remove both accepted and unsupported callback credentials from history.
@@ -46,10 +47,26 @@ export default function InviteAcceptancePage({enabled=false, createController=cr
     } catch { if (mounted.current) setState("uncertain"); }
     finally { work.current=false; }
   };
+  const verifyPassword=async event=>{
+    event.preventDefault();
+    if(work.current||state!=="proof"||!email||!passwordIsValid(password,password))return;
+    work.current=true;setState("proving");
+    const enteredEmail=email.trim(),enteredPassword=password;
+    setEmail("");setPassword("");
+    try{
+      controller.current=createProofController();
+      const result=await controller.current.submit(enteredEmail,enteredPassword);
+      if(mounted.current)setState(result==="proof_recorded_pending_review"?"proved":result==="invalid"?"proof_invalid":"proof_uncertain");
+    }catch{if(mounted.current)setState("proof_uncertain");}
+    finally{work.current=false;}
+  };
   const words={
     disabled:he?"קבלת הזמנות עדיין אינה זמינה בפיילוט.":"Invitation acceptance is not enabled for this pilot.",
     invalid:he?"לא ניתן לאמת את ההזמנה. פנו למנהל המערכת לבדיקה.":"The invitation could not be verified. Contact your administrator.",
     uncertain:he?"לא ניתן לאשר שהסיסמה נשמרה. פנו למנהל המערכת לבדיקה לפני ניסיון נוסף.":"Password saving could not be confirmed. Contact your administrator before retrying.",
+    proved:he?"ההתחברות אומתה. החשבון עדיין ממתין לבדיקת מנהל המערכת ולאישור הפעלה.":"Password login verified. Your account still requires administrator review and activation.",
+    proof_invalid:he?"לא ניתן לאמת את ההתחברות לחשבון הממתין להפעלה. בדקו את הפרטים או פנו למנהל המערכת.":"Unable to verify sign-in for the pending account. Check your details or contact your administrator.",
+    proof_uncertain:he?"לא ניתן לאשר את השלמת האימות וההתנתקות. פנו למנהל המערכת לבדיקה לפני ניסיון נוסף.":"Verification and sign-out could not be confirmed. Contact your administrator before trying again.",
     saved:he?"הסיסמה נשמרה. החשבון עדיין ממתין להפעלה על ידי מנהל המערכת.":"Password saved. Your account still requires administrator activation.",
   };
   return <div className="login-page" dir={dir}>
@@ -60,7 +77,7 @@ export default function InviteAcceptancePage({enabled=false, createController=cr
         <button type="button" className={`login-lang-btn${he?" active":""}`} aria-pressed={he} onClick={()=>setLang("he")}>עברית</button>
       </div>
       <h1 className="login-title">MedicalCare</h1>
-      <p className="login-subtitle">{he?"קבלת הזמנה והגדרת סיסמה":"Accept invitation and set password"}</p>
+      <p className="login-subtitle">{proofMode?(he?"אימות התחברות לחשבון חדש":"Verify sign-in for a new account"):(he?"קבלת הזמנה והגדרת סיסמה":"Accept invitation and set password")}</p>
       {state==="ready" || state==="verifying" ? <div className="login-form">
         <p>{he?"אימות ההזמנה הוא פעולה חד-פעמית. החשבון לא יופעל באופן אוטומטי.":"Verify your invitation once. This does not activate your account."}</p>
         <button className="login-submit" type="button" disabled={state==="verifying"} onClick={verify}>{state==="verifying"?(he?"מאמת...":"Verifying..."):(he?"אימות ההזמנה":"Verify invitation")}</button>
@@ -77,7 +94,20 @@ export default function InviteAcceptancePage({enabled=false, createController=cr
         </div>
         <button type="submit" className="login-submit" disabled={state==="saving"||!passwordIsValid(password,repeat)}>{state==="saving"?(he?"שומר...":"Saving..."):(he?"שמירת סיסמה":"Save password")}</button>
       </form>:null}
-      {words[state]&&<p role={state==="saved"?"status":"alert"} className={state==="saved"?"login-subtitle":"login-error"}>{words[state]}</p>}
+      {state==="proof"||state==="proving"?<form className="login-form" onSubmit={verifyPassword}>
+        <p>{he?"התחברו עם כתובת הדוא״ל והסיסמה החדשה. האימות כולל התנתקות מכל ההתחברויות של החשבון הממתין בלבד, ולא מפעיל אותו.":"Sign in with your email and new password. Verification signs out all sessions of the pending account only; it does not activate it."}</p>
+        <div className="login-field">
+          <label className="login-label" htmlFor="proof-email">{he?"כתובת דוא״ל":"Email address"}</label>
+          <input className="login-input" id="proof-email" type="email" autoComplete="username" value={email} onChange={e=>setEmail(e.target.value)} required disabled={state==="proving"}/>
+        </div>
+        <div className="login-field">
+          <label className="login-label" htmlFor="proof-password">{he?"סיסמה":"Password"}</label>
+          <input className="login-input" id="proof-password" type="password" autoComplete="current-password" value={password} onChange={e=>setPassword(e.target.value)} required disabled={state==="proving"}/>
+        </div>
+        <button type="submit" className="login-submit" disabled={state==="proving"||!email||!passwordIsValid(password,password)}>{state==="proving"?(he?"מאמת...":"Verifying..."):(he?"אימות התחברות והתנתקות":"Verify sign-in and sign out")}</button>
+      </form>:null}
+      {words[state]&&<p role={state==="saved"||state==="proved"?"status":"alert"} className={state==="saved"||state==="proved"?"login-subtitle":"login-error"}>{words[state]}</p>}
+      {((state==="saved"&&proofEnabled)||state==="proof_invalid")&&<div className="login-form"><a href={INVITE_PROOF_PATH}>{he?"אימות התחברות בסיסמה":"Verify password sign-in"}</a></div>}
       <div className="login-form"><a href="/login">{he?"חזרה לכניסה":"Return to sign in"}</a></div>
     </div>
   </div>;

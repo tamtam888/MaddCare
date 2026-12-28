@@ -6,6 +6,7 @@ export const DEACTIVATE_PATH="/api/pilot/accounts/deactivate";
 export const INVITE_PATH="/api/pilot/accounts/invite";
 export const REVIEW_PATH="/api/pilot/accounts/invitation-review";
 export const ACTIVATE_PATH="/api/pilot/accounts/activate";
+export const PROOF_PATH="/api/pilot/accounts/invitation-password-proof";
 const MAX_BYTES=2048;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES=new Set(["therapist","admin","system_admin"]);
@@ -36,17 +37,19 @@ async function readLimited(request){
   finally{reader.releaseLock();}
 }
 
-export function createPilotAccountHttp({enabled=false,enableInvites=false,enableActivationReview=false,enableActivation=false,allowedOrigin,service}={}){
+export function createPilotAccountHttp({enabled=false,enableInvites=false,enableActivationReview=false,enableActivation=false,enablePasswordProof=false,allowedOrigin,service}={}){
   if(enabled!==true)return async()=>reply(503,{error:"DISABLED"});
   if(typeof allowedOrigin!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/i.test(allowedOrigin)||
     typeof service?.execute!=="function"||(enableInvites===true&&typeof service?.sendInvitation!=="function")||
     (enableActivationReview===true&&typeof service?.reviewDirectoryInvitation!=="function")||
+    (enablePasswordProof===true&&(enableActivationReview!==true||typeof service?.recordInvitationPasswordProof!=="function"))||
     (enableActivation===true&&(enableActivationReview!==true||typeof service?.activateInvitation!=="function")))throw new PilotAdminError("INVALID_CONFIGURATION");
   return async request=>{
     try{
       const url=new URL(request.url);
-      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
-      const inviting=url.pathname===INVITE_PATH, reviewing=url.pathname===REVIEW_PATH, activating=url.pathname===ACTIVATE_PATH;
+      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
+      const inviting=url.pathname===INVITE_PATH, reviewing=url.pathname===REVIEW_PATH, activating=url.pathname===ACTIVATE_PATH, proving=url.pathname===PROOF_PATH;
+      if(proving&&enablePasswordProof!==true)return reply(503,{error:"DISABLED"});
       if((reviewing&&enableActivationReview!==true)||(activating&&enableActivation!==true))return reply(503,{error:"DISABLED"});
       if(inviting&&enableInvites!==true)return reply(503,{error:"DISABLED"});
       if(request.method!=="POST")return reply(405,{error:"METHOD_NOT_ALLOWED"});
@@ -55,6 +58,14 @@ export function createPilotAccountHttp({enabled=false,enableInvites=false,enable
       const authorization=request.headers.get("authorization");
       if(typeof authorization!=="string"||!/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(authorization)||authorization.length>16400)return reply(401,{error:"AUTH_REQUIRED"});
       const input=await readLimited(request);
+      // The invited user's verified token supplies all identity fields.
+      // Never accept a password, target UID, request ID or asserted role.
+      if(proving){
+        if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==0)return reply(400,{error:"INVALID_REQUEST"});
+        const result=await service.recordInvitationPasswordProof({origin:allowedOrigin,authorization});
+        return result?.state==="password_proof_recorded"
+          ?reply(200,{state:result.state}):reply(503,{error:"OUTCOME_UNKNOWN"});
+      }
       const keys=inviting?["requestId","targetId","requestedRole","email","displayName"]:reviewing?["targetId","requestedRole"]:activating?["requestId","targetId","requestedRole"]:["requestId","targetId","expectedRole"];
       if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==keys.length||
         !keys.every(k=>Object.hasOwn(input,k))||(!reviewing&&(typeof input.requestId!=="string"||!UUID.test(input.requestId)))||

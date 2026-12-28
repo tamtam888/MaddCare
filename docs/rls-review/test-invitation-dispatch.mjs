@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
-import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH} from '../../server/pilotAccountHttp.js';
+import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -226,9 +226,26 @@ try {
     await code(()=>proof(pendingToken({metadata:{...pendingMeta,medicalcare_request_id:request(99)}})),'FORBIDDEN');
     await code(()=>proof(m),'FORBIDDEN');
   });
+  const proofHttp=createPilotAccountHttp({enabled:true,enableActivationReview:true,enablePasswordProof:true,allowedOrigin:origin,service:review});
+  const callProof=(authorization,b={},handler=proofHttp,requestOrigin=origin)=>handler(new Request(origin+PROOF_PATH,{
+    method:'POST',headers:{origin:requestOrigin,authorization,'content-type':'application/json'},body:JSON.stringify(b)
+  }));
+  await test('password-proof HTTP is opt-in and refuses identity, password, foreign origins or unverified sessions',async()=>{
+    const disabled=createPilotAccountHttp({enabled:true,enableActivationReview:true,allowedOrigin:origin,service:review});
+    assert.equal((await callProof(pendingToken(),{},disabled)).status,503);
+    assert.equal((await callProof(pendingToken(),{password:'synthetic'})).status,400);
+    assert.equal((await callProof(pendingToken(),{requestId:targetRequest})).status,400);
+    assert.equal((await callProof(pendingToken(),{},proofHttp,'https://other.example.invalid')).status,403);
+    assert.equal((await callProof(m)).status,403);
+    assert.equal((await callProof(pendingToken({method:'otp'}))).status,403);
+    assert.equal((await callProof(pendingToken({session:sid(99)}))).status,403);
+    assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
+  });
   await q("insert into public.mc_patients(id_number,therapist_id,data) values('888888888',$1,'{}')",[id(3)]);
   await test('verified fresh password login records proof but grants no clinical access',async()=>{
-    assert.deepEqual(await proof(pendingToken()),{state:'password_proof_recorded'});
+    const verified=await callProof(pendingToken());
+    assert.equal(verified.status,200);
+    assert.deepEqual(await verified.json(),{state:'password_proof_recorded'});
     assert.deepEqual(await inspect(),{state:'awaiting_session_revocation'});
     const [p]=await rows('select active,role from public.profiles where auth_user_id=$1',[target]);
     assert.deepEqual(p,{active:false,role:'therapist'});
