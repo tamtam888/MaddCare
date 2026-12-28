@@ -74,5 +74,19 @@ export function createPilotInviteProvider({enabled=false, projectRef, secretKey,
     check(matches(updated));
     return {state:"active_metadata_verified"};
   }
-  return Object.freeze({projectRef,invite,markInactive,markActive});
+  // The SQL stage has frozen the linked existing profile before this
+  // operation. Do not change email, password, UID or clinical records.
+  async function markRolePending({uid,email,requestId,targetId,expectedRole,requestedRole}){
+    check(validUuid(uid)&&validUuid(requestId)&&validEmail(email)&&typeof targetId==="string"&&/^\d{9}$/.test(targetId)&&
+      ROLE.has(expectedRole)&&ROLE.has(requestedRole)&&expectedRole!==requestedRole,"INVALID_REQUEST");
+    const matchesUser=user=>user.id===uid&&user.email?.toLowerCase()===email.toLowerCase()&&user.is_anonymous===false&&!!user.email_confirmed_at;
+    const current=await safeCall(()=>admin.getUserById(uid));
+    check(matchesUser(current)&&current.app_metadata?.medicalcare_therapist_id===targetId&&
+      current.app_metadata?.medicalcare_role===expectedRole&&current.app_metadata?.medicalcare_active===true);
+    const metadata={medicalcare_therapist_id:targetId,medicalcare_role:requestedRole,medicalcare_active:false,medicalcare_request_id:requestId};
+    const updated=await safeCall(()=>admin.updateUserById(uid,{app_metadata:metadata}));
+    check(matchesUser(updated)&&fields.every(key=>updated.app_metadata?.[key]===metadata[key]));
+    return {state:"role_pending_metadata_verified"};
+  }
+  return Object.freeze({projectRef,invite,markInactive,markActive,markRolePending});
 }

@@ -1,4 +1,4 @@
-# Account invitation and role-change preparation (synthetic pilot only)
+# Account invitation and role-change lifecycle (synthetic pilot only)
 
 Extends the existing private account-operator capability, RLS actor check and
 profile lock. No new hosted project, dependency, public API or clinical UI.
@@ -28,8 +28,9 @@ are modified. The SQL is a review candidate, not a deployment migration.
    profile with no legacy password and update the request state. The Auth
    account email is copied into the new display/profile directory fields,
    never used to infer ownership or auto-link existing accounts.
-5. The invitation acceptance/password setup, session management, cancellation
-   and final activation procedure are NOT implemented. An inactive profile
+5. Invitation acceptance/password setup and final activation now have isolated
+   review implementations (see invitation-finalization-review.md). Cancellation
+   and actual provider/session verification remain release gates. An inactive profile
    cannot access the clinical data or directory, even if email is confirmed.
    An ambiguous provider response is held for reconciliation, not retried
    automatically or activated.
@@ -56,8 +57,9 @@ are modified. The SQL is a review candidate, not a deployment migration.
   request table stores the current transition state, actor/target identifiers
   and timestamps, with no credentials or patient content. This is not a full
   append-only audit trail; future transition auditing and retention/access
-  decisions remain required. The reservation intentionally stays locked
-  until an approved cancellation or finalization workflow exists.
+  decisions remain required. Unresolved requests stay locked; completed
+  requests retain history without blocking a subsequent role change.
+  Replays of a completed request do not grant access again.
 
 ## Verification and constraints
 
@@ -70,9 +72,33 @@ assertions. Mock Auth rows represent provider responses, NOT an actual invite
 or session revocation. Real concurrency, session refresh races and live
 Supabase API tests remain unverified. Nothing is wired to an active route.
 
-Required before release: trusted backend transport with validated claims,
-Auth API integration, final activation/cancellation, handling failed or
-ambiguous provisioning, secure invitation/password UX, explicit linking of
+Required before release: trusted backend mounting with validated claims,
+actual Auth session revocation, role-change UI and cancellation/reconciliation,
+explicit linking of
 existing pilot users, checked backup and restore, owner approval, and real
 synthetic login/permission tests on mobile and desktop. No browser
 service-role keys or direct client profile mutations.
+
+## Role-change finalization candidate
+
+The full suite loads proposed-role-change-finalization.sql last, after
+proposed-invitation-finalization.sql. The same account_change_requests table
+stores pending preparation and activation claims, completion timestamps and
+historical transitions. Partial unique indexes apply only to unresolved
+requests. Invitation completion releases the identity for future role changes
+without erasing the invitation record. The existing actor gate checks both
+invitation and role-change cutoffs. No role change transfers, shares, deletes
+or recreates patient or Intake data.
+
+The server has separate enableRolePreparation and enableRoleActivation
+opt-ins and the existing HTTP adapter has an independent enableRoleChanges
+opt-in for /api/pilot/accounts/role-change and /api/pilot/accounts/role-change-activate.
+Only exact directory ID, current/requested role and request ID are accepted;
+no browser Auth UID, password, or email. Server verifies the caller, SQL
+records a claim before the provider call, and the provider verifies the
+correlated UID/email and role. Uncertain replies never trigger blind retries.
+The new SQL and transport tests cover clinical and operational boundaries,
+stale role/session, denied replay, historical invite and repeat transitions,
+and losses/races. Role-change UI, target session-revocation workflow, durable
+operator reconciliation, dedicated server pool and route mounting remain
+unimplemented. All provider behavior is simulated; no live access is granted.

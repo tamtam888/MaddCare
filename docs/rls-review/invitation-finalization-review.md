@@ -57,11 +57,10 @@ cutoff is a DB clock observation, not proof of exact provider token issuance.
 Verify actual session creation times and revocation. The password-proof UI and
 HTTP boundary are now implemented as an opt-in isolated candidate: see below.
 Live endpoint mounting, provider configuration, operator reconciliation,
-integration ownership, role-change
-finalization and cancellation are not completed here. The existing request
-reservation is retained for audit; a later reviewed lifecycle change must
-enable subsequent role-change requests for activated invitees without
-dropping historical records or allowing duplicate identity. No live grants,
+integration ownership and cancellation are not completed here. The role-change
+preparation/finalization candidate now preserves historical requests and
+allows later role changes for activated invitees. See account-changes-review.md
+for remaining role-change UI and verified session-revocation gates. No live grants,
 account, deployment or configuration changed.
 
 Reference: https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid

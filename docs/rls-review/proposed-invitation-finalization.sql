@@ -42,7 +42,10 @@ as $$
     and (select auth.jwt()->'app_metadata'->>'medicalcare_role') = p.role
     and (select auth.jwt()->'app_metadata'->'medicalcare_active') = 'true'::jsonb
     and not exists(select 1 from medicalcare_private.invitation_activation x
-      where x.target_uid=u.id and (x.activated_at is null or s.created_at is null or s.created_at<=x.activated_at));
+      where x.target_uid=u.id and (x.activated_at is null or s.created_at is null or s.created_at<=x.activated_at))
+    and not exists(select 1 from medicalcare_private.account_change_requests x
+      where x.action='role_change' and x.target_uid=u.id and x.completed_at is not null
+        and (s.created_at is null or s.created_at<=x.completed_at));
 $$;
 
 -- Shared administrator/request checks for both phases. Not an operator API.
@@ -114,6 +117,7 @@ begin
     then raise exception 'Activation requires reconciliation' using errcode='42501'; end if;
   cutoff:=pg_catalog.clock_timestamp();
   update medicalcare_private.invitation_activation set activated_at=cutoff where request_id=p_request;
+  update medicalcare_private.account_change_requests set completed_at=cutoff,changed_at=cutoff where request_id=p_request;
   update public.profiles set active=true where auth_user_id=r.target_uid and active is false;
   if not found then raise exception 'Activation requires reconciliation' using errcode='42501'; end if;
   return 'activated';

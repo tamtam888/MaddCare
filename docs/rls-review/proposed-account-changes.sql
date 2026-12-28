@@ -15,18 +15,31 @@ create table medicalcare_private.account_change_requests (
   request_id uuid primary key,
   actor_uid uuid not null,
   action text not null check (action in ('invite','role_change')),
-  national_id text not null unique check (national_id ~ '^[0-9]{9}$'),
-  target_uid uuid unique,
+  national_id text not null check (national_id ~ '^[0-9]{9}$'),
+  target_uid uuid,
   previous_role text check (previous_role in ('therapist','admin','system_admin')),
   requested_role text not null check (requested_role in ('therapist','admin','system_admin')),
-  state text not null check (state in ('reserved','linked_inactive','role_staged','role_prepared_inactive')),
+  state text not null check (state in ('reserved','linked_inactive','role_staged','role_prepared_inactive','role_activated')),
+  preparation_claimed_at timestamptz,
+  activation_claimed_at timestamptz,
+  completed_at timestamptz,
   created_at timestamptz not null default pg_catalog.now(),
   changed_at timestamptz not null default pg_catalog.now(),
   check ((action='invite' and previous_role is null and state in ('reserved','linked_inactive'))
       or (action='role_change' and previous_role is not null and target_uid is not null
-          and previous_role<>requested_role and state in ('role_staged','role_prepared_inactive'))),
+          and previous_role<>requested_role and state in ('role_staged','role_prepared_inactive','role_activated'))),
+  check (preparation_claimed_at is null or action='role_change'),
+  check (activation_claimed_at is null or (action='role_change' and state in ('role_prepared_inactive','role_activated'))),
+  check (completed_at is null or ((action='invite' and state='linked_inactive') or (action='role_change' and state='role_activated' and activation_claimed_at is not null))),
+  check ((state='role_activated')=(action='role_change' and completed_at is not null)),
   check ((state='reserved')=(target_uid is null))
 );
+-- Only unresolved transitions reserve a directory identity. Historical
+-- requests remain immutable audit references and cannot be replayed as new ones.
+create unique index mc_pending_account_id on medicalcare_private.account_change_requests(national_id) where completed_at is null;
+create unique index mc_pending_account_uid on medicalcare_private.account_change_requests(target_uid) where completed_at is null;
+create index mc_role_activation_barrier on medicalcare_private.account_change_requests(target_uid,completed_at)
+  where action='role_change' and completed_at is not null;
 alter table medicalcare_private.account_change_requests enable row level security;
 revoke all on medicalcare_private.account_change_requests from public, anon, authenticated, medicalcare_account_operator;
 
@@ -140,7 +153,7 @@ begin
   end if;
   select p.national_id,p.role,p.active into t from public.profiles p where p.auth_user_id=p_target;
   if not found or t.role is distinct from p_expected or t.active is distinct from true
-     or exists(select 1 from medicalcare_private.account_change_requests q where q.national_id=t.national_id or q.target_uid=p_target)
+     or exists(select 1 from medicalcare_private.account_change_requests q where q.completed_at is null and (q.national_id=t.national_id or q.target_uid=p_target))
      or (p_expected='system_admin' and p_next in ('therapist','admin') and medicalcare_private.has_clinical_references(t.national_id)) then
     raise exception 'Role change requires explicit reconciliation' using errcode='42501';
   end if;
@@ -167,7 +180,7 @@ begin
      or r.actor_uid<>actor_uid or r.action<>'role_change' or r.target_uid=actor_uid then
     raise exception 'Verified role change approval required' using errcode='42501';
   end if;
-  if r.state='role_prepared_inactive' then return r.state; end if;
+  if r.state in ('role_prepared_inactive','role_activated') then return r.state; end if;
   if r.state<>'role_staged' or not exists(
       select 1 from public.profiles p join auth.users u on u.id=p.auth_user_id
       where p.national_id=r.national_id and p.auth_user_id=r.target_uid and p.role=r.previous_role and p.active is false

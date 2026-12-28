@@ -42,7 +42,7 @@ npm test --prefix docs/rls-review
 
 The pinned PGlite engine is embedded PostgreSQL, not an external Supabase service. Tests create an ephemeral database, simulate Auth JWT context and the roles using synthetic fixtures, execute the real proposed SQL, and assert actual rows/errors. The test runner never accepts a database URL and makes no clinical API requests. It tests the guard, transaction rollback on unknown policy, anonymous access, own/shared/other patient operations, role and ACL tampering, password/RPC permissions, administrator share/revoke, Intake access, and inactive/unlinked/expired/revoked identities.
 
-Local review: 250 synthetic PostgreSQL/account-operation test cases passed across the current suites; latest app tests 294/294, ESLint with zero warnings and Production Build passed. Local simulation does not validate the Supabase token gateway, real Auth provisioning, true session revocation timing, PostgREST schema cache, storage/RPC permissions or concurrency on deployed services.
+Local review: 263 synthetic PostgreSQL/account-operation test cases passed across the current suites; latest app tests 313/313, ESLint with zero warnings and Production Build passed. Local simulation does not validate the Supabase token gateway, real Auth provisioning, true session revocation timing, PostgREST schema cache, storage/RPC permissions or concurrency on deployed services.
 
 ## Release gate (requires owner approval; no live changes)
 
