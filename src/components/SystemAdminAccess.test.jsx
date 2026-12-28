@@ -112,3 +112,11 @@ describe("directory-only administrator, synthetic authenticated profile", () => 
     expect(f.from).not.toHaveBeenCalled();
   });
 });
+
+it("keeps the disabled invitation callback outside all verified clinical and directory routes",()=>{
+  render(<MemoryRouter initialEntries={["/auth/accept-invite"]}><App/></MemoryRouter>);
+  expect(screen.getByRole("alert")).toHaveTextContent("Invitation acceptance is not enabled");
+  expect(f.usePatients).not.toHaveBeenCalled();
+  expect(f.getSession).not.toHaveBeenCalled();
+  expect(f.from).not.toHaveBeenCalled();
+});
