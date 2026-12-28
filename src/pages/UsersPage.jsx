@@ -315,6 +315,7 @@ function normalizeTherapistRecord(raw) {
     fullName: fullNameCandidate,
     idNumber: idNumberCandidate,
     username: normalizeString(raw?.username || ""),
+    role: ["therapist", "admin", "system_admin"].includes(raw?.role) ? raw.role : "unknown",
     password: normalizeString(raw?.password || ""),
     phone: normalizeString(raw?.phone || ""),
     address: normalizeString(raw?.address || ""),
@@ -329,7 +330,8 @@ function normalizeTherapistRecord(raw) {
 
 export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const navigate = useNavigate();
-  const { isAdmin, therapistId } = useAuthContext();
+  const { isAdmin, therapistId, role } = useAuthContext();
+  const canViewDirectory = isAdmin || (!syntheticAuth && role === "system_admin");
   const { t, lang } = useLanguage();
 
   const [items, setItems] = useState([]);
@@ -344,6 +346,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const [showPassword, setShowPassword] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const importFileRef = useRef(null);
 
   useEffect(() => {
@@ -352,11 +355,12 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     (async () => {
       try {
         setLoading(true);
+        setLoadFailed(false);
         const list = await getAllTherapists();
         if (!cancelled) setItems((Array.isArray(list) ? list : []).map(normalizeTherapistRecord));
       } catch (e) {
         console.error("[UsersPage] getAllTherapists failed:", e);
-        if (!cancelled) setItems([]);
+        if (!cancelled) { setItems([]); setLoadFailed(true); }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -368,11 +372,11 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }, []);
 
   const visibleItems = useMemo(() => {
-    if (isAdmin) return items;
+    if (canViewDirectory) return items;
     const tid = normalizeString(therapistId);
     if (!tid) return [];
     return items.filter((t) => normalizeString(t.id) === tid || normalizeString(t.idNumber) === tid);
-  }, [isAdmin, items, therapistId]);
+  }, [canViewDirectory, items, therapistId]);
 
   const filtered = useMemo(() => {
     const q = normalizeString(query).toLowerCase();
@@ -634,8 +638,8 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     }
   };
 
-  const pageTitle = isAdmin ? t('usersTitle') : t('myProfile');
-  const pageSubtitle = isAdmin ? t('manageTherapistsSubtitle') : t('editProfileSubtitle');
+  const pageTitle = canViewDirectory ? t('usersTitle') : t('myProfile');
+  const pageSubtitle = canViewDirectory ? t('manageTherapistsSubtitle') : t('editProfileSubtitle');
 
   return (
     <div className="patients-page users-page">
@@ -643,6 +647,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         <div className="patients-page-header-text">
           <h1 className="patients-page-title">{pageTitle}</h1>
           <p className="patients-page-subtitle">{pageSubtitle}</p>
+          {loadFailed && <p role="alert">{lang === "he" ? "לא ניתן לאמת את רשימת המשתמשים. נסו להתחבר מחדש." : "Unable to verify the user directory. Please sign in again."}</p>}
           {!syntheticAuth && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
         </div>
 
@@ -711,13 +716,14 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               <th>{t('colUsername')}</th>
               <th>{t('colWorkDays')}</th>
               <th>{t('colStatus')}</th>
+              {!syntheticAuth && <th>{lang === 'he' ? 'הרשאה' : 'Role'}</th>}
               <th className="users-actions-col">{t('colActions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} className="users-empty-row">
+                <td colSpan={syntheticAuth ? 5 : 6} className="users-empty-row">
                   {t('loading')}
                 </td>
               </tr>
@@ -755,6 +761,11 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                     </span>
                   </td>
 
+                  {!syntheticAuth && <td>{({
+                    therapist: lang === "he" ? "מטפל" : "Therapist",
+                    admin: lang === "he" ? "מנהל קליני" : "Clinical administrator",
+                    system_admin: lang === "he" ? "מנהל תפעולי" : "System administrator",
+                  })[usr.role] || (lang === "he" ? "לא מזוהה" : "Unknown")}</td>}
                   <td className="users-row-actions">
                     {isAdmin && syntheticAuth ? (
                       <button
@@ -785,7 +796,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               ))
             ) : (
               <tr>
-                <td colSpan={5} className="users-empty-row">
+                <td colSpan={syntheticAuth ? 5 : 6} className="users-empty-row">
                   {t('noUsersFound')}
                 </td>
               </tr>

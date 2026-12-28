@@ -214,15 +214,21 @@ async function loadFromSupabase() {
     throw new Error("Cloud sync disabled (missing configuration).");
   }
 
-  // password is intentionally excluded — use verifyTherapistCredentials() for login checks
+  // Capture verified access before starting the request; never return stale directory data.
+  const identity = syntheticAuth ? null : requirePilotIdentity();
+  // Password is intentionally excluded.
   let query = supabase.from(TABLE)
     .select("national_id, full_name, username, role, active, gender, work_days, phone, email, address, created_at")
     .order("created_at", { ascending: false });
   if (!syntheticAuth) {
-    const identity = requirePilotIdentity();
-    if (!identity.isAdmin) query = query.eq("national_id", identity.therapistId);
+    if (!identity.isAdmin && identity.role !== "system_admin") query = query.eq("national_id", identity.therapistId);
   }
   const { data, error } = await query;
+  if (identity) {
+    const current = requirePilotIdentity();
+    if (current.userId !== identity.userId || current.therapistId !== identity.therapistId ||
+        current.role !== identity.role) throw new Error("Directory session changed");
+  }
 
   if (error) {
     setLastError(error.message || "Failed to load from cloud.");

@@ -24,7 +24,7 @@ const TABLE = 'mc_intakes';
 export async function getLatestIntakeForPatient(patientId, therapistId, isAdmin = false) {
   if (!syntheticAuth) {
     const identity = currentPilotIdentity();
-    if (!identity || !isPilotLoggedIn()) return null;
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return null;
     ({ therapistId, isAdmin } = identity);
   }
   if (!isSupabaseConfigured || !patientId) return null;
@@ -70,7 +70,7 @@ export async function getLatestIntakeForPatient(patientId, therapistId, isAdmin 
 export async function getIntakeById(intakeId, patientId, therapistId, isAdmin = false) {
   if (!syntheticAuth) {
     const identity = currentPilotIdentity();
-    if (!identity || !isPilotLoggedIn()) return null;
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return null;
     ({ therapistId, isAdmin } = identity);
   }
   if (!isSupabaseConfigured || !intakeId || !patientId) return null;
@@ -109,7 +109,7 @@ export async function getIntakeById(intakeId, patientId, therapistId, isAdmin = 
 export async function listIntakesForPatient(patientId, therapistId, isAdmin = false) {
   if (!syntheticAuth) {
     const identity = currentPilotIdentity();
-    if (!identity || !isPilotLoggedIn()) return [];
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return [];
     ({ therapistId, isAdmin } = identity);
   }
   if (!isSupabaseConfigured || !patientId) return [];

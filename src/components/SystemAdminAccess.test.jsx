@@ -1,0 +1,114 @@
+// @vitest-environment jsdom
+import "@testing-library/jest-dom/vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const f = vi.hoisted(() => ({
+  from: vi.fn(), usePatients: vi.fn(), getSession: vi.fn(), getUser: vi.fn(),
+  authChange: vi.fn(), queryFilter: vi.fn(), idbGet: vi.fn(), idbSet: vi.fn(),
+}));
+vi.mock("../lib/supabase", () => ({
+  isSupabaseConfigured: true,
+  supabase: { from: f.from, auth: { getSession: f.getSession, getUser: f.getUser, onAuthStateChange: f.authChange } },
+}));
+vi.mock("../hooks/usePatients", () => ({ usePatients: f.usePatients }));
+vi.mock("../medplumClient", () => ({ medplum: {} }));
+vi.mock("idb-keyval", () => ({ get: f.idbGet, set: f.idbSet }));
+
+const profile = { national_id: "100000009", full_name: "Synthetic Operator", active: true, role: "system_admin" };
+const rows = [profile, { national_id: "100000001", full_name: "Synthetic Therapist", role: "therapist", active: true },
+  { national_id: "100000002", full_name: "Synthetic Clinician", role: "admin", active: false }];
+let auth, App;
+function configure() {
+  const user = { id: "synthetic-operator", is_anonymous: false, email_confirmed_at: "2026-01-01",
+    app_metadata: { medicalcare_therapist_id: profile.national_id, medicalcare_role: "system_admin", medicalcare_active: true } };
+  f.getSession.mockResolvedValue({ data: { session: { user, access_token: "synthetic-token", expires_at: Date.now()/1000 + 300 } } });
+  f.getUser.mockResolvedValue({ data: { user } });
+  f.authChange.mockReturnValue({ data: { subscription: { unsubscribe: vi.fn() } } });
+  f.from.mockImplementation(table => {
+    if (table !== "profiles") throw new Error("Unexpected clinical query");
+    let selected = "";
+    const q = { select: vi.fn(fields => { selected = fields; return q; }),
+      order: vi.fn(() => q), eq: vi.fn((...args) => { f.queryFilter(...args); return q; }),
+      maybeSingle: vi.fn(async () => ({ data: profile })),
+      then(resolve, reject) {
+        if (/password|auth_user_id/.test(selected)) return Promise.reject(new Error("Credential field selected")).then(resolve,reject);
+        return Promise.resolve({ data: rows }).then(resolve, reject);
+      },
+    };
+    return q;
+  });
+}
+beforeEach(async () => {
+  vi.stubEnv("MODE", "production");
+  vi.clearAllMocks();
+  localStorage.clear();
+  localStorage.setItem("mc_role", "admin");
+  localStorage.setItem("mc_logged_in", "1");
+  configure();
+  auth = await import("../lib/pilotSession");
+  App = (await import("../App")).default;
+});
+afterEach(() => { cleanup(); auth?.clearPilotIdentity(); localStorage.clear(); vi.unstubAllEnvs(); });
+
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="route">{location.pathname}</output>;
+}
+describe("directory-only administrator, synthetic authenticated profile", () => {
+  it.each(["/patients/synthetic-patient", "/data/appointment", "/media", "/settings", "/dashboard"])(
+    "redirects %s to the existing directory without mounting clinical hooks", async path => {
+      render(<MemoryRouter initialEntries={[path]}><App/><LocationProbe/></MemoryRouter>);
+      expect(await screen.findByText("Synthetic Therapist")).toBeInTheDocument();
+      expect(screen.getByText("Synthetic Clinician")).toBeInTheDocument();
+      expect(screen.getByText("Clinical administrator")).toBeInTheDocument();
+      expect(screen.getByText("System administrator")).toBeInTheDocument();
+      expect(screen.getByTestId("route")).toHaveTextContent("/users");
+      expect(f.usePatients).not.toHaveBeenCalled();
+      expect(screen.queryAllByRole("button", { name: /edit|delete|export|import|add user/i }).length).toBe(0);
+      expect(f.from.mock.calls.every(([table]) => table === "profiles")).toBe(true);
+    });
+  it("uses the Hebrew directory and RTL", async () => {
+    localStorage.setItem("mc_ui_lang", "he");
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    expect(await screen.findByText("מנהל תפעולי")).toBeInTheDocument();
+    expect(screen.getByText("מנהל קליני")).toBeInTheDocument();
+    await waitFor(() => expect(document.documentElement.dir).toBe("rtl"));
+  });
+  it("discards a pending directory response after the session changes", async () => {
+    auth.activatePilotIdentity(await auth.verifyPilotSession());
+    let deliver;
+    const pending = new Promise(resolve => { deliver = resolve; });
+    const query = { select: () => query, order: () => pending };
+    f.from.mockReturnValue(query);
+    const { getAllTherapists } = await import("../therapists/therapistsStore");
+    const reading = getAllTherapists();
+    const rejected = expect(reading).rejects.toThrow("Directory session changed");
+    auth.activatePilotIdentity({ ...auth.currentPilotIdentity(), role: "therapist" });
+    deliver({ data: rows });
+    await rejected;
+  });
+  it("rejects direct clinical calls and account mutations before contacting the backend", async () => {
+    auth.activatePilotIdentity(await auth.verifyPilotSession());
+    expect(auth.isPilotLoggedIn()).toBe(true);
+    expect(auth.currentPilotIdentity()).toMatchObject({ role: "system_admin", isAdmin: false });
+    f.from.mockClear();
+    const cloud = await import("../utils/patientCloudService");
+    const intake = await import("../lib/intakeService");
+    const { captureLocalMediaScope } = await import("../utils/localMediaScope");
+    const { getCurrentIdentity, patientJournalKey } = await import("../utils/patientIdentity");
+    const store = await import("../therapists/therapistsStore");
+    expect(patientJournalKey(getCurrentIdentity())).toBeNull();
+    expect(() => captureLocalMediaScope()).toThrow("Verified local media session required");
+    await expect(cloud.loadPatientsFromSupabase("100000001", true)).rejects.toThrow("clinical");
+    await expect(cloud.deletePatientFromSupabase("synthetic-patient", "100000001", true)).rejects.toThrow("clinical");
+    await expect(cloud.upsertPatientBatch([{ idNumber: "synthetic-patient", therapistId: profile.national_id }])).rejects.toThrow("clinical");
+    expect(await intake.getLatestIntakeForPatient("synthetic-patient", "100000001", true)).toBeNull();
+    expect(await intake.getIntakeById("synthetic-intake", "synthetic-patient", "100000001", true)).toBeNull();
+    expect(await intake.listIntakesForPatient("synthetic-patient", "100000001", true)).toEqual([]);
+    await expect(store.upsertTherapist({ role: "admin" })).rejects.toThrow("secure administrator");
+    await expect(store.deleteTherapist("100000001")).rejects.toThrow("secure administrator");
+    expect(f.from).not.toHaveBeenCalled();
+  });
+});

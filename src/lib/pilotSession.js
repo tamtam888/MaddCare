@@ -45,7 +45,7 @@ export function identityFromVerifiedUser(user, session, profile) {
   const expiresAt = Number(session?.expires_at) * 1000;
   if (!user?.id || user.id !== session?.user?.id || user.is_anonymous !== false ||
       !user.email_confirmed_at || !/^\d{9}$/.test(String(therapistId ?? "")) ||
-      typeof therapistId !== "string" || !["therapist", "admin"].includes(role) ||
+      typeof therapistId !== "string" || !["therapist", "admin", "system_admin"].includes(role) ||
       metadata?.medicalcare_active !== true || profile?.active !== true ||
       profile?.national_id !== therapistId || profile?.role !== role ||
       !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
@@ -104,5 +104,12 @@ export function isPilotLoggedIn() {
 export function requirePilotIdentity() {
   const identity = currentPilotIdentity();
   if (!identity || hasSignedOut()) throw new Error("Verified pilot session required");
+  return identity;
+}
+
+// Directory-only administrators are authenticated but never clinical actors.
+export function requireClinicalPilotIdentity() {
+  const identity = requirePilotIdentity();
+  if (!["therapist", "admin"].includes(identity.role)) throw new Error("Verified clinical session required");
   return identity;
 }

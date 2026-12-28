@@ -456,9 +456,43 @@ function ClinicalApp() {
   );
 }
 
+// The directory-only role never mounts ClinicalApp (patient hooks, backups,
+// clinical routes, Medplum initialization or the clinical sidebar).
+function DirectoryHeader() {
+  const { lang, setLang, t } = useLanguage();
+  return <header className="app-header">
+    <div className="app-header-right">
+      <button type="button" className="primary-button" onClick={() => setLang(lang === "he" ? "en" : "he")}>{lang === "he" ? "English" : "עברית"}</button>
+      <button type="button" className="primary-button" onClick={() => {
+        void signOutPilot().catch(() => {}).finally(() => window.location.replace("/login"));
+      }}>{t("signOut")}</button>
+    </div>
+  </header>;
+}
+
+function SystemAdminApp() {
+  return <LanguageProvider>
+    <div className="app-shell">
+      <div className="app-main-area">
+        <DirectoryHeader />
+        <main className="app-main">
+          <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+              <Route path="*" element={<Navigate to="/users" replace />} />
+            </Routes>
+          </Suspense>
+        </main>
+      </div>
+    </div>
+  </LanguageProvider>;
+}
+
 export default function App() {
   if (syntheticAuth) return <ClinicalApp />;
   return <PilotAccessGate renderApp={identity =>
-    <ClinicalApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
+    identity.role === "system_admin"
+      ? <SystemAdminApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
+      : <ClinicalApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
   } />;
 }

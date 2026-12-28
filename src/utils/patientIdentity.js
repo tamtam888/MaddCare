@@ -6,7 +6,7 @@ import { currentPilotIdentity, syntheticAuth, isPilotLoggedIn } from "../lib/pil
 function getCurrentIdentity() {
   if (!syntheticAuth) {
     const identity = currentPilotIdentity();
-    return isPilotLoggedIn() && identity
+    return isPilotLoggedIn() && identity && identity.role !== "system_admin"
       ? { userId: identity.userId, therapistId: identity.therapistId, isAdmin: identity.isAdmin }
       : { therapistId: "", isAdmin: false };
   }
@@ -39,7 +39,7 @@ function patientJournalKey(identity) {
   if (syntheticAuth) {
     return "patients_pending_v1:" + encodeURIComponent(identity.therapistId || "local") + ":" + (identity.isAdmin ? "admin" : "therapist");
   }
-  if (!identity?.userId || !identity.therapistId || identity.therapistId === "local-therapist") return null;
+  if (identity?.role === "system_admin" || !identity?.userId || !identity.therapistId || identity.therapistId === "local-therapist") return null;
   return "patients_pending_v2:" + JSON.stringify([identity.userId, identity.therapistId, identity.isAdmin ? "admin" : "therapist"]);
 }
 
