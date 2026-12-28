@@ -11,14 +11,15 @@ create table medicalcare_private.invitation_password_proof (
   request_id uuid primary key references medicalcare_private.account_change_requests(request_id),
   target_uid uuid not null,
   session_id uuid not null,
-  verified_at timestamptz not null
+  verified_at timestamptz not null,
+  credential_fingerprint bytea not null
 );
 alter table medicalcare_private.invitation_password_proof enable row level security;
 revoke all on medicalcare_private.invitation_password_proof from public,anon,authenticated,medicalcare_account_operator;
 
 -- Shared live identity check, private only. No password hashes or clinical data
 -- are retrieved. The operator supplies only claims verified at the Auth API.
-create function medicalcare_private.invitation_review_target(p_request uuid)
+create function medicalcare_private.invitation_review_target(p_request uuid,p_active boolean default false)
 returns table(target_uid uuid, confirmed_at timestamptz)
 language sql stable security invoker set search_path=''
 as $$
@@ -35,17 +36,17 @@ as $$
     and (u.banned_until is null or u.banned_until<=pg_catalog.now())
     and u.raw_app_meta_data->>'medicalcare_therapist_id'=r.national_id
     and u.raw_app_meta_data->>'medicalcare_role'=r.requested_role
-    and u.raw_app_meta_data->'medicalcare_active'='false'::jsonb
+    and u.raw_app_meta_data->'medicalcare_active'=to_jsonb(p_active)
     and u.raw_app_meta_data->>'medicalcare_request_id'=r.request_id::text
     and not exists(select 1 from auth.users x where x.id<>u.id and x.raw_app_meta_data->>'medicalcare_therapist_id'=r.national_id)
     and not medicalcare_private.has_clinical_references(r.national_id);
 $$;
-revoke all on function medicalcare_private.invitation_review_target(uuid) from public,anon,authenticated,medicalcare_account_operator;
+revoke all on function medicalcare_private.invitation_review_target(uuid,boolean) from public,anon,authenticated,medicalcare_account_operator;
 
 create function medicalcare_private.record_invitation_password_proof()
 returns text language plpgsql security definer set search_path=''
 as $$
-declare r record; v record; s record; c jsonb; proof_at timestamptz;
+declare r record; v record; s record; c jsonb; proof_at timestamptz; fingerprint bytea;
 begin
   lock table public.profiles in share row exclusive mode;
   c:=auth.jwt();
@@ -65,9 +66,14 @@ begin
   select id into s from auth.sessions where user_id=r.target_uid and id::text=c->>'session_id'
     and (not_after is null or not_after>pg_catalog.now());
   if not found then raise exception 'Verified session required' using errcode='42501'; end if;
-  insert into medicalcare_private.invitation_password_proof(request_id,target_uid,session_id,verified_at)
-    values(r.request_id,r.target_uid,s.id,proof_at)
-    on conflict(request_id) do update set session_id=excluded.session_id,verified_at=excluded.verified_at
+  -- Compare only a private digest of the stored provider password hash.
+  -- Neither the provider hash nor digest is ever returned or logged.
+  select pg_catalog.sha256(pg_catalog.convert_to(u.encrypted_password,'UTF8')) into fingerprint
+    from auth.users u where u.id=r.target_uid and nullif(u.encrypted_password,'') is not null;
+  if fingerprint is null then raise exception 'Verified password required' using errcode='42501'; end if;
+  insert into medicalcare_private.invitation_password_proof(request_id,target_uid,session_id,verified_at,credential_fingerprint)
+    values(r.request_id,r.target_uid,s.id,proof_at,fingerprint)
+    on conflict(request_id) do update set session_id=excluded.session_id,verified_at=excluded.verified_at,credential_fingerprint=excluded.credential_fingerprint
       where invitation_password_proof.target_uid=excluded.target_uid
         and invitation_password_proof.verified_at<excluded.verified_at;
   return 'password_proof_recorded';
@@ -93,7 +99,10 @@ begin
   if not exists(select 1 from medicalcare_private.invitation_password_proof p
     where p.request_id=p_request and p.target_uid=v.target_uid
       and p.verified_at>=date_trunc('second',v.confirmed_at)
-      and p.verified_at>pg_catalog.now()-interval '24 hours') then return 'awaiting_password_proof'; end if;
+      and p.verified_at>pg_catalog.now()-interval '24 hours'
+      and exists(select 1 from auth.users u where u.id=v.target_uid and nullif(u.encrypted_password,'') is not null
+        and pg_catalog.sha256(pg_catalog.convert_to(u.encrypted_password,'UTF8'))=p.credential_fingerprint))
+    then return 'awaiting_password_proof'; end if;
   if exists(select 1 from auth.sessions s where s.user_id=v.target_uid) then return 'awaiting_session_revocation'; end if;
   -- Observation ONLY, not a grant or an activation authorization. Revalidate
   -- atomically at future finalization including provider/integration checks.

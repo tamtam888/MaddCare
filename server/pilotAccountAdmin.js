@@ -1,5 +1,5 @@
 // Review transport for the existing private pilot SQL operations.
-// Not mounted in server.js. No credentials, mail delivery or activation here.
+// Not mounted in server.js. No live credentials or enabled routes.
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ID = /^[0-9]{9}$/;
 const ROLES = new Set(["therapist", "admin", "system_admin"]);
@@ -64,7 +64,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, inviteProvider, enableInvites = false, enableActivationReview = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -83,6 +83,9 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
   const issuer = `https://${projectRef}.supabase.co/auth/v1`;
   if (enableInvites) require(inviteProvider?.projectRef === projectRef &&
     typeof inviteProvider.invite === "function" && typeof inviteProvider.markInactive === "function","INVALID_CONFIGURATION");
+
+  if (enableActivation) require(enableActivationReview===true&&inviteProvider?.projectRef===projectRef&&
+    typeof inviteProvider.markActive==="function","INVALID_CONFIGURATION");
 
   async function verify(authorization, pending = false) {
     require(typeof authorization === "string" && authorization.startsWith("Bearer "), "AUTH_REQUIRED");
@@ -272,5 +275,37 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       return state;
     });
   }
-  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation});
+  // The claim transaction commits before the Auth side effect. Only a
+  // successful recheck can open the profile. Never blindly retry the provider.
+  async function activateInvitation({origin,authorization,body}={}) {
+    require(enableActivation===true,"DISABLED");
+    require(body&&typeof body==="object"&&!Array.isArray(body)&&Object.keys(body).length===3&&
+      ["requestId","targetId","requestedRole"].every(k=>Object.hasOwn(body,k))&&
+      validUuid(body.requestId)&&validId(body.targetId)&&validRole(body.requestedRole),"INVALID_REQUEST");
+    const {requestId,targetId,requestedRole}=body;
+    const identity=await authorize(origin,authorization,{operation:"reserve_invitation",targetId,requestedRole});
+    let claimed;
+    const result=await transaction(identity,async client=>{
+      const response=await client.query("select medicalcare_private.claim_invitation_activation($1,$2,$3) as result",[requestId,targetId,requestedRole]);
+      const value=response.rows?.[0]?.result;
+      require(value&&["activation_claimed","reconciliation_required","already_activated"].includes(value.state),"INVALID_DATABASE_RESPONSE");
+      if(value.state==="activation_claimed"){
+        require(validUuid(value.uid)&&typeof value.email==="string","INVALID_DATABASE_RESPONSE");
+        claimed={uid:value.uid,email:value.email,requestId,targetId,requestedRole};
+      }
+      return value.state;
+    });
+    if(result.state!=="activation_claimed")return result;
+    try {
+      assertFresh(identity);
+      const updated=await inviteProvider.markActive(claimed);
+      require(updated?.state==="active_metadata_verified","INVALID_DATABASE_RESPONSE");
+      return await transaction(identity,async client=>{
+        const response=await client.query("select medicalcare_private.finish_invitation_activation($1,$2,$3) as state",[requestId,targetId,requestedRole]);
+        require(response.rows?.[0]?.state==="activated","INVALID_DATABASE_RESPONSE");
+        return "activated";
+      });
+    } catch { throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED"); }
+  }
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,activateInvitation});
 }

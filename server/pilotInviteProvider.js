@@ -61,5 +61,18 @@ export function createPilotInviteProvider({enabled=false, projectRef, secretKey,
     check(updated.id===uid&&updated.email?.toLowerCase()===email.toLowerCase()&&fields.every(key=>updated.app_metadata?.[key]===metadata[key]));
     return {state:"inactive_metadata_verified"};
   }
-  return Object.freeze({projectRef,invite,markInactive});
+  // Only invoked after a durable reviewed claim. No role/ID changes, no
+  // activation retry and no user-supplied Auth identifier.
+  async function markActive({uid,email,requestId,targetId,requestedRole}) {
+    check(validUuid(uid)&&validUuid(requestId)&&validEmail(email)&&typeof targetId==="string"&&/^[0-9]{9}$/.test(targetId)&&ROLE.has(requestedRole),"INVALID_REQUEST");
+    const expected={medicalcare_therapist_id:targetId,medicalcare_role:requestedRole,medicalcare_active:false,medicalcare_request_id:requestId};
+    const matches=user=>user.id===uid&&user.email?.toLowerCase()===email.toLowerCase()&&user.is_anonymous===false&&!!user.email_confirmed_at&&
+      fields.every(key=>user.app_metadata?.[key]===expected[key]);
+    check(matches(await safeCall(()=>admin.getUserById(uid))));
+    expected.medicalcare_active=true;
+    const updated=await safeCall(()=>admin.updateUserById(uid,{app_metadata:{medicalcare_active:true}}));
+    check(matches(updated));
+    return {state:"active_metadata_verified"};
+  }
+  return Object.freeze({projectRef,invite,markInactive,markActive});
 }

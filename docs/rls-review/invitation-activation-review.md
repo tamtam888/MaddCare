@@ -15,8 +15,7 @@ invitation-dispatch test, not an applied migration.
   can supply a password, target Auth UID, role, session or proof timestamp.
 - Only the private least-privilege operator may record the verified proof
   or inspect readiness. Proof is a private request/UID/session/timestamp
-  record, not a new user directory. No password or password hash is read,
-  copied, logged or stored. Proof must be recent (10 minutes at recording,
+  record, not a new user directory. No password or raw password hash leaves the database. The private proof stores a one-way digest of the provider password hash to detect a credential change between proof and finalization; no digest is returned or logged. Verify the managed Auth schema and password-change/session semantics before rollout. Proof must be recent (10 minutes at recording,
   24 hours at review, conservative defaults for owner review).
 - The original currently authorized administrator can inspect only the
   exact request, directory ID and expected role. Non-clinical administrator
@@ -29,7 +28,7 @@ invitation-dispatch test, not an applied migration.
   session row blocks readiness. A new session or expired proof can reverse
   readiness. No state changes profile.active, app metadata, clinical RLS
   or grants. No browser can read the proof table or execute the functions.
-- Before actual activation: provide the invited user's password-login
+- The separately disabled finalization candidate is documented in `invitation-finalization-review.md`. Before live activation: provide the invited user's password-login
   proof flow and global session sign-out using the isolated Auth client,
   test actual Auth JWT AMR semantics and session deletion against dummy
   accounts, verify password/identity stability, fresh administrator approval,

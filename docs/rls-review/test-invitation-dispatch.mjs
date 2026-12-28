@@ -35,7 +35,7 @@ const pool={connect:async()=>({query:async(sql,args)=>{
   if(sql==="COMMIT"&&failCommit){failCommit=false;throw Error("Synthetic lost claim acknowledgement");}
   return result;
 },release(){}})};
-let next=20, invites=0, updates=0, behavior='normal', getCalls=0, configSeen;
+let next=20, invites=0, updates=0, activationUpdates=0, behavior='normal', getCalls=0, configSeen;
 const user=async n=>(await rows("select id::text,email,is_anonymous,email_confirmed_at,raw_app_meta_data as app_metadata from auth.users where id=$1",[n]))[0];
 const admin={
   async inviteUserByEmail(email,options){
@@ -50,8 +50,18 @@ const admin={
   },
   async getUserById(n){getCalls++;return {data:{user:await user(n)}};},
   async updateUserById(n,attributes){
-    updates++;
     assert.equal(Object.keys(attributes).join(','),'app_metadata');
+    if(attributes.app_metadata.medicalcare_active===true){
+      activationUpdates++;
+      assert.deepEqual(attributes,{app_metadata:{medicalcare_active:true}});
+      await q("update auth.users set raw_app_meta_data=raw_app_meta_data || $1::jsonb where id=$2",[attributes.app_metadata,n]);
+      if(behavior==='activation_lost')throw Error('synthetic lost provider acknowledgement');
+      if(behavior==='activation_session')await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(91),n]);
+      if(behavior==='activation_password')await q("update auth.users set encrypted_password='synthetic-changed-hash-placeholder' where id=$1",[n]);
+      if(behavior==='activation_revoke')await q('update public.profiles set active=false where national_id=$1',[id(2)]);
+      return {data:{user:await user(n)}};
+    }
+    updates++;
     assert.equal(attributes.app_metadata.medicalcare_active,false);
     if(behavior==='metadata_error')return {error:{message:'Synthetic sensitive error'}};
     await q('update auth.users set raw_app_meta_data=$1 where id=$2',[attributes.app_metadata,n]);
@@ -70,9 +80,10 @@ const code=(fn,value)=>assert.rejects(fn,e=>e.code===value&&e.message===value);
 const body=(n,target,role='therapist',email=`invite-${n}@example.invalid`)=>({requestId:request(n),targetId:id(target),requestedRole:role,email,displayName:'Synthetic Invite'});
 try {
   await db.exec(await file('fixture.sql'));
-  await db.exec("alter table auth.users add column email text, add column created_at timestamptz, add column invited_at timestamptz");
+  await db.exec("alter table auth.users add column email text, add column created_at timestamptz, add column invited_at timestamptz, add column encrypted_password text");
+  await db.exec("alter table auth.sessions add column created_at timestamptz default clock_timestamp()");
   await db.exec("set medicalcare.review_synthetic='1'");
-  for(const sql of ['proposed-policy.sql','proposed-account-deactivation.sql','proposed-account-changes.sql','proposed-account-transport.sql','proposed-invitation-dispatch.sql','proposed-invitation-activation-review.sql'])await db.exec(await file(sql));
+  for(const sql of ['proposed-policy.sql','proposed-account-deactivation.sql','proposed-account-changes.sql','proposed-account-transport.sql','proposed-invitation-dispatch.sql','proposed-invitation-activation-review.sql','proposed-invitation-finalization.sql'])await db.exec(await file(sql));
   for(const n of [1,2,3]){
     await q("insert into auth.users(id,email,raw_app_meta_data,email_confirmed_at,is_anonymous,created_at) values($1,$2,$3,now(),false,now()-interval '1 day')",[uid(n),`user-${n}@example.invalid`,meta(n)]);
     await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(n),uid(n)]);
@@ -203,7 +214,7 @@ try {
     assert.deepEqual(await inspect(),{state:'awaiting_confirmation'});
     await code(()=>proof(pendingToken()),'FORBIDDEN');
   });
-  await q("update auth.users set email_confirmed_at=now()-interval '1 minute' where id=$1",[target]);
+  await q("update auth.users set email_confirmed_at=now()-interval '1 minute',encrypted_password='synthetic-hash-placeholder' where id=$1",[target]);
   await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(20),target]);
   await test('confirmation alone is not proof of password login',async()=>{
     assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
@@ -244,6 +255,11 @@ try {
     assert.deepEqual(await inspect(),{state:'awaiting_session_revocation'});
     await q('delete from auth.sessions where user_id=$1',[target]);
   });
+  await test('changed password hash invalidates earlier proof without reading it to the browser',async()=>{
+    await q("update auth.users set encrypted_password='synthetic-changed-hash-placeholder' where id=$1",[target]);
+    assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
+    await q("update auth.users set encrypted_password='synthetic-hash-placeholder' where id=$1",[target]);
+  });
   await test('stale proof requires a new verified login',async()=>{
     await q("update medicalcare_private.invitation_password_proof set verified_at=now()-interval '2 days' where request_id=$1",[targetRequest]);
     assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
@@ -258,5 +274,116 @@ try {
     await q('update public.profiles set active=false where national_id=$1',[id(2)]);
     await code(()=>inspect(),'FORBIDDEN');
   });
-  console.log(`${count} synthetic invitation-dispatch and activation-readiness assertions passed.`);
+  await q('update public.profiles set active=true where national_id=$1',[id(2)]);
+  const activation=createPilotAccountAdmin({...serviceConfig,enableActivationReview:true,enableActivation:true,inviteProvider:provider});
+  const activate=(authorization=s,b=reviewBody,svc=activation)=>svc.activateInvitation({origin,authorization,body:b});
+  const activeProfile=async u=>(await rows('select active from public.profiles where auth_user_id=$1',[u]))[0].active;
+  await test('activation disabled by default; mismatched provider configuration blocked',async()=>{
+    await code(()=>activate(s,reviewBody,review),'DISABLED');
+    assert.throws(()=>createPilotAccountAdmin({...serviceConfig,enableActivation:true,inviteProvider:provider}),/INVALID_CONFIGURATION/);
+    assert.throws(()=>createPilotAccountAdmin({...serviceConfig,enableActivationReview:true,enableActivation:true,inviteProvider:{...provider,projectRef:'wrongproject00000000'}}),/INVALID_CONFIGURATION/);
+  });
+  await test('activation requires matching administrator, exact request and fresh proof',async()=>{
+    await code(()=>activate(a),'FORBIDDEN');
+    await code(()=>activate(m),'FORBIDDEN');
+    await code(()=>activate(s,{...reviewBody,requestedRole:'admin'}),'FORBIDDEN');
+    await code(()=>activate(s,{...reviewBody,uid:target}),'INVALID_REQUEST');
+    await code(()=>activate(),'FORBIDDEN');
+    assert.equal(activationUpdates,0);
+  });
+  await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(20),target]);
+  await proof(pendingToken());
+  await test('active session blocks activation and browser cannot claim/finalize',async()=>{
+    await code(()=>activate(),'FORBIDDEN');
+    await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:uid(2),session_id:sid(2),app_metadata:meta(2)})]);
+    await db.exec('set role authenticated');
+    for(const fn of ['claim_invitation_activation','finish_invitation_activation'])await assert.rejects(q('select medicalcare_private.'+fn+'($1,$2,$3)',[targetRequest,targetId,'therapist']),e=>e.code==='42501');
+    await assert.rejects(q('select * from medicalcare_private.invitation_activation'),e=>e.code==='42501');
+    await db.exec('reset role');await q("select set_config('request.jwt.claims','',false)");
+  });
+  await q('delete from auth.sessions where user_id=$1',[target]);
+  await test('durable claim and provider success activate only the approved profile',async()=>{
+    assert.deepEqual(await activate(),{state:'activated'});
+    assert.equal(activationUpdates,1);
+    assert.equal(await activeProfile(target),true);
+    assert.equal((await user(target)).app_metadata.medicalcare_active,true);
+    assert.deepEqual(await activate(),{state:'already_activated'});
+    assert.equal(activationUpdates,1);
+    assert.equal(await activeProfile(uid(3)),true);
+  });
+  await test('pre-activation session denied even with active claims, fresh session sees only own synthetic patient',async()=>{
+    await q("insert into public.mc_patients(id_number,therapist_id,data) values('777777777',$1,'{}')",[targetId]);
+    await q("insert into auth.sessions(id,user_id,created_at) values($1,$2,now()-interval '1 hour')",[sid(25),target]);
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(26),target]);
+    const readAs=async(session,app_metadata)=>{
+      await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:target,session_id:session,app_metadata})]);
+      await db.exec('set role authenticated');
+      const result=await rows('select id_number from public.mc_patients order by id_number');
+      await db.exec('reset role');await q("select set_config('request.jwt.claims','',false)");
+      return result;
+    };
+    const activeMeta={...pendingMeta,medicalcare_active:true};
+    assert.deepEqual(await readAs(sid(25),activeMeta),[]);
+    assert.deepEqual(await readAs(sid(26),pendingMeta),[]);
+    assert.deepEqual(await readAs(sid(26),activeMeta),[{id_number:'777777777'}]);
+  });
+  async function freshCandidate(n,role='therapist',actor=s){
+    const b=body(n,30+n,role);
+    await send(actor,b);
+    const [p]=await rows('select auth_user_id from public.profiles where national_id=$1',[b.targetId]);
+    const u=p.auth_user_id, session=sid(40+n), metadata=(await user(u)).app_metadata;
+    await q("update auth.users set email_confirmed_at=now()-interval '1 minute',encrypted_password='synthetic-hash-placeholder' where id=$1",[u]);
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[session,u]);
+    const claims={iss:issuer,aud:'authenticated',role:'authenticated',is_anonymous:false,sub:u,session_id:session,exp:t+900,iat:t,amr:[{method:'password',timestamp:t-10}],app_metadata:metadata};
+    const token='Bearer '+enc({alg:'HS256'})+'.'+enc(claims)+'.synthetic';
+    allowed.set(token,{id:u,is_anonymous:false,email_confirmed_at:'2026-01-01',app_metadata:metadata});
+    await proof(token);
+    await q('delete from auth.sessions where user_id=$1',[u]);
+    return {u,b:{requestId:b.requestId,targetId:b.targetId,requestedRole:b.requestedRole}};
+  }
+  for(const [i,mode] of ['activation_lost','activation_session','activation_revoke','activation_password'].entries()){
+    const {u,b}=await freshCandidate(10+i);
+    await test(mode+' leaves profile inactive and never repeats provider mutation',async()=>{
+      behavior=mode;
+      const before=activationUpdates;
+      await code(()=>activate(s,b),'ACTIVATION_RECONCILIATION_REQUIRED');
+      behavior='normal';
+      assert.equal(await activeProfile(u),false);
+      assert.equal((await user(u)).app_metadata.medicalcare_active,true);
+      await q('update public.profiles set active=true where national_id=$1',[id(2)]);
+      assert.deepEqual(await activate(s,b),{state:'reconciliation_required'});
+      assert.equal(activationUpdates,before+1);
+      assert.equal(await activeProfile(u),false);
+    });
+  }
+  const {u:lostUid,b:lostBody}=await freshCandidate(14);
+  await test('lost claim commit acknowledgement prevents provider mutation',async()=>{
+    failCommit=true;
+    const before=activationUpdates;
+    await code(()=>activate(s,lostBody),'OUTCOME_UNKNOWN');
+    assert.equal(await activeProfile(lostUid),false);
+    assert.equal((await user(lostUid)).app_metadata.medicalcare_active,false);
+    assert.deepEqual(await activate(s,lostBody),{state:'reconciliation_required'});
+    assert.equal(activationUpdates,before);
+  });
+  for(const [i,role] of ['admin','system_admin'].entries()){
+    const {u,b}=await freshCandidate(15+i,role,m);
+    await test('activated '+role+' retains distinct clinical boundary',async()=>{
+      assert.deepEqual(await activate(m,b),{state:'activated'});
+      const session=sid(70+i);
+      await q('insert into auth.sessions(id,user_id) values($1,$2)',[session,u]);
+      await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:u,session_id:session,app_metadata:(await user(u)).app_metadata})]);
+      await db.exec('set role authenticated');
+      const result=await rows('select id_number from public.mc_patients order by id_number');
+      assert.deepEqual(result,role==='admin'?[{id_number:'777777777'},{id_number:'888888888'}]:[]);
+      assert.ok((await rows('select national_id from public.profiles')).length>1);
+      await db.exec('reset role');await q("select set_config('request.jwt.claims','',false)");
+    });
+  }
+  await test('deactivation after invitation activation cannot be undone by repeated activation',async()=>{
+    assert.deepEqual(await activation.execute({origin,authorization:s,body:{operation:'deactivate',requestId:request(90),targetId,expectedRole:'therapist'}}),{state:'deactivated'});
+    assert.deepEqual(await activate(),{state:'already_activated'});
+    assert.equal(await activeProfile(target),false);
+  });
+  console.log(`${count} synthetic invitation-dispatch, readiness and finalization assertions passed.`);
 } finally {await db.close();}
