@@ -62,14 +62,15 @@ revoke all on function medicalcare_private.role_activation_request(uuid,text,tex
 -- No ownership changes: a former clinical account's records stay intact.
 -- A previously nonclinical identity with clinical references needs explicit
 -- reconciliation rather than automatic inheritance of patient data.
-create function medicalcare_private.role_activation_target(p_request uuid,p_active boolean)
+create function medicalcare_private.role_activation_target(p_request uuid,p_active boolean,p_allow_staged boolean default false,p_require_no_sessions boolean default true)
 returns text language sql stable security invoker set search_path=''
 as $$
   select u.email from medicalcare_private.account_change_requests r
   join public.profiles p on p.auth_user_id=r.target_uid and p.national_id=r.national_id
   join auth.users u on u.id=r.target_uid
-  where r.request_id=p_request and r.action='role_change' and r.state='role_prepared_inactive'
-    and r.completed_at is null and p.active is false and p.role=r.requested_role
+  where r.request_id=p_request and r.action='role_change' and (r.state='role_prepared_inactive' or (p_allow_staged and r.state='role_staged'))
+    and r.completed_at is null and p.active is false
+    and p.role=case when r.state='role_staged' then r.previous_role else r.requested_role end
     and u.is_anonymous is false and u.email_confirmed_at is not null and u.deleted_at is null
     and (u.banned_until is null or u.banned_until<=pg_catalog.now())
     and u.email is not null and length(u.email) between 1 and 254
@@ -77,12 +78,41 @@ as $$
     and u.raw_app_meta_data->>'medicalcare_role'=r.requested_role
     and u.raw_app_meta_data->'medicalcare_active'=to_jsonb(p_active)
     and u.raw_app_meta_data->>'medicalcare_request_id'=r.request_id::text
-    and not exists(select 1 from auth.sessions s where s.user_id=r.target_uid)
+    and (not p_require_no_sessions or not exists(select 1 from auth.sessions s where s.user_id=r.target_uid))
     and not exists(select 1 from auth.users x where x.id<>u.id and x.raw_app_meta_data->>'medicalcare_therapist_id'=r.national_id)
     and not (r.previous_role='system_admin' and r.requested_role in ('therapist','admin')
       and medicalcare_private.has_clinical_references(r.national_id));
 $$;
-revoke all on function medicalcare_private.role_activation_target(uuid,boolean) from public,anon,authenticated,medicalcare_account_operator;
+revoke all on function medicalcare_private.role_activation_target(uuid,boolean,boolean,boolean) from public,anon,authenticated,medicalcare_account_operator;
+
+-- Read-only directory recovery: only the original eligible clinical admin
+-- sees the pending request and roles, never the Auth identity or credentials.
+-- A readiness observation is not permission to activate.
+create function medicalcare_private.review_directory_role_change(p_id text,p_current text)
+returns jsonb language plpgsql security definer set search_path=''
+as $$
+declare a record; r medicalcare_private.account_change_requests; v_state text;
+begin
+  lock table public.profiles in share row exclusive mode;
+  select * into a from medicalcare_private.actor();
+  if auth.uid() is null or a.actor_role is distinct from 'admin' or a.therapist_id=p_id
+    or p_id is null or p_id !~ '^[0-9]{9}$' or p_current is null or p_current not in ('therapist','admin','system_admin')
+    then raise exception 'Verified role change administrator required' using errcode='42501'; end if;
+  select * into r from medicalcare_private.account_change_requests where national_id=p_id and action='role_change'
+    and actor_uid=auth.uid() and completed_at is null;
+  if not found or not exists(select 1 from public.profiles p where p.national_id=p_id and p.auth_user_id=r.target_uid
+    and p.active is false and p.role=p_current and p.role=case when r.state='role_staged' then r.previous_role else r.requested_role end)
+    then return jsonb_build_object('state','not_eligible'); end if;
+  if r.preparation_claimed_at is null or r.activation_claimed_at is not null
+    or medicalcare_private.role_activation_target(r.request_id,false,true,false) is null
+    then v_state:='reconciliation_required';
+  elsif exists(select 1 from auth.sessions s where s.user_id=r.target_uid)
+    then v_state:='awaiting_session_revocation';
+  else v_state:='ready_for_review'; end if;
+  return jsonb_build_object('state',v_state,'requestId',r.request_id,'previousRole',r.previous_role,'requestedRole',r.requested_role);
+end $$;
+revoke all on function medicalcare_private.review_directory_role_change(text,text) from public,anon,authenticated;
+grant execute on function medicalcare_private.review_directory_role_change(text,text) to medicalcare_account_operator;
 
 -- Commit a claim before asking the trusted provider to make metadata active.
 -- No direct activation or provider mutation in SQL.

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const f=vi.hoisted(()=>({identity:vi.fn(),verify:vi.fn(),session:vi.fn()}));
 vi.mock("./supabase",()=>({supabase:{auth:{getSession:f.session}}}));
 vi.mock("./pilotSession",()=>({syntheticAuth:false,requirePilotIdentity:f.identity,verifyPilotSession:f.verify}));
-import {deactivatePilotAccount,mayDeactivate,invitePilotAccount,mayInvite,reviewPilotInvitation,activatePilotInvitation,mayReview} from "./pilotAccountActions";
+import {deactivatePilotAccount,mayDeactivate,invitePilotAccount,mayInvite,reviewPilotInvitation,activatePilotInvitation,mayReview,stagePilotRoleChange,reviewPilotRoleChange,activatePilotRoleChange,mayChangeRole,mayReviewRole} from "./pilotAccountActions";
 const actor={userId:"synthetic-actor",therapistId:"100000001",role:"system_admin"};
 const target={idNumber:"100000002",role:"therapist",active:true};
 const requestId="00000000-0000-4000-8000-000000000001";
@@ -107,5 +107,53 @@ describe("directory activation controls",()=>{
     fetcher.mockResolvedValue(reply({state:"ready_for_review",requestId:"bogus"}));
     await expect(reviewPilotInvitation(pending)).rejects.toThrow("OUTCOME_UNKNOWN");
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("role changes use the existing verified client boundary",()=>{
+  const admin={...actor,role:"admin"};
+  const inactive={...target,active:false};
+  const stage={requestId,target,requestedRole:"system_admin"};
+  beforeEach(()=>{
+    vi.stubEnv("VITE_PILOT_ROLE_CHANGES_ENABLED","true");
+    vi.stubEnv("VITE_PILOT_ROLE_ACTIVATION_ENABLED","true");
+    f.identity.mockReturnValue(admin);f.verify.mockResolvedValue(admin);
+  });
+  it("accepts only another active target for stage and another inactive target for review",async()=>{
+    expect(mayChangeRole(admin,target)).toBe(true);
+    expect(mayReviewRole(admin,inactive)).toBe(true);
+    expect(mayChangeRole(actor,target)).toBe(false);
+    expect(mayReviewRole(actor,inactive)).toBe(false);
+    expect(mayChangeRole(admin,{...target,idNumber:admin.therapistId})).toBe(false);
+    await expect(stagePilotRoleChange({...stage,requestedRole:target.role})).rejects.toThrow("INVALID_REQUEST");
+    await expect(reviewPilotRoleChange(target)).rejects.toThrow("FORBIDDEN");
+    f.identity.mockReturnValue(actor);
+    await expect(stagePilotRoleChange(stage)).rejects.toThrow("FORBIDDEN");
+    await expect(activatePilotRoleChange({requestId,target:inactive,requestedRole:"admin"})).rejects.toThrow("FORBIDDEN");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("stage, read-only recovery and activation send only the exact directory fields",async()=>{
+    fetcher.mockResolvedValueOnce(reply({state:"role_staged_pending_signout"}))
+      .mockResolvedValueOnce(reply({state:"ready_for_review",requestId,previousRole:"therapist",requestedRole:"system_admin"}))
+      .mockResolvedValueOnce(reply({state:"role_activated"}));
+    await expect(stagePilotRoleChange(stage)).resolves.toBe("role_staged_pending_signout");
+    await expect(reviewPilotRoleChange(inactive)).resolves.toEqual({state:"ready_for_review",requestId,previousRole:"therapist",requestedRole:"system_admin"});
+    await expect(activatePilotRoleChange({requestId,target:inactive,requestedRole:"system_admin"})).resolves.toBe("role_activated");
+    expect(fetcher.mock.calls.map(([url,options])=>[url,JSON.parse(options.body)])).toEqual([
+      ["/api/pilot/accounts/role-change",{requestId,targetId:target.idNumber,expectedRole:"therapist",requestedRole:"system_admin"}],
+      ["/api/pilot/accounts/role-change-review",{targetId:target.idNumber,currentRole:"therapist"}],
+      ["/api/pilot/accounts/role-change-activate",{requestId,targetId:target.idNumber,requestedRole:"system_admin"}]
+    ]);
+  });
+  it("invalid server reference, invalid roles and independent flags deny operation",async()=>{
+    vi.stubEnv("VITE_PILOT_ROLE_ACTIVATION_ENABLED","false");
+    await expect(activatePilotRoleChange({requestId,target:inactive,requestedRole:"admin"})).rejects.toThrow("DISABLED");
+    expect(fetcher).not.toHaveBeenCalled();
+    fetcher.mockResolvedValueOnce(reply({state:"ready_for_review",requestId:"bad",previousRole:"therapist",requestedRole:"admin"}))
+      .mockResolvedValueOnce(reply({state:"ready_for_review",requestId,previousRole:"admin",requestedRole:"system_admin"}));
+    await expect(reviewPilotRoleChange(inactive)).rejects.toThrow("OUTCOME_UNKNOWN");
+    await expect(reviewPilotRoleChange(inactive)).rejects.toThrow("OUTCOME_UNKNOWN");
+    vi.stubEnv("VITE_PILOT_ROLE_CHANGES_ENABLED","false");
+    await expect(stagePilotRoleChange(stage)).rejects.toThrow("DISABLED");
   });
 });

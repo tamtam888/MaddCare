@@ -8,6 +8,7 @@ export const REVIEW_PATH="/api/pilot/accounts/invitation-review";
 export const ACTIVATE_PATH="/api/pilot/accounts/activate";
 export const PROOF_PATH="/api/pilot/accounts/invitation-password-proof";
 export const ROLE_STAGE_PATH="/api/pilot/accounts/role-change";
+export const ROLE_REVIEW_PATH="/api/pilot/accounts/role-change-review";
 export const ROLE_ACTIVATE_PATH="/api/pilot/accounts/role-change-activate";
 const MAX_BYTES=2048;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -39,20 +40,23 @@ async function readLimited(request){
   finally{reader.releaseLock();}
 }
 
-export function createPilotAccountHttp({enabled=false,enableInvites=false,enableActivationReview=false,enableActivation=false,enablePasswordProof=false,enableRoleChanges=false,allowedOrigin,service}={}){
+export function createPilotAccountHttp({enabled=false,enableInvites=false,enableActivationReview=false,enableActivation=false,enablePasswordProof=false,enableRoleChanges=false,enableRoleReview=false,allowedOrigin,service}={}){
   if(enabled!==true)return async()=>reply(503,{error:"DISABLED"});
   if(typeof allowedOrigin!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/i.test(allowedOrigin)||
     typeof service?.execute!=="function"||(enableInvites===true&&typeof service?.sendInvitation!=="function")||
     (enableActivationReview===true&&typeof service?.reviewDirectoryInvitation!=="function")||
     (enablePasswordProof===true&&(enableActivationReview!==true||typeof service?.recordInvitationPasswordProof!=="function"))||
+    (enableRoleReview===true&&typeof service?.reviewDirectoryRoleChange!=="function")||
     (enableRoleChanges===true&&(typeof service?.stageRoleChange!=="function"||typeof service?.activateRoleChange!=="function"))||
     (enableActivation===true&&(enableActivationReview!==true||typeof service?.activateInvitation!=="function")))throw new PilotAdminError("INVALID_CONFIGURATION");
   return async request=>{
     try{
       const url=new URL(request.url);
-      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
+      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
       const inviting=url.pathname===INVITE_PATH, reviewing=url.pathname===REVIEW_PATH, activating=url.pathname===ACTIVATE_PATH, proving=url.pathname===PROOF_PATH;
       const roleStage=url.pathname===ROLE_STAGE_PATH,roleActivate=url.pathname===ROLE_ACTIVATE_PATH;
+      const roleReview=url.pathname===ROLE_REVIEW_PATH;
+      if(roleReview&&enableRoleReview!==true)return reply(503,{error:"DISABLED"});
       if((roleStage||roleActivate)&&enableRoleChanges!==true)return reply(503,{error:"DISABLED"});
       if(proving&&enablePasswordProof!==true)return reply(503,{error:"DISABLED"});
       if((reviewing&&enableActivationReview!==true)||(activating&&enableActivation!==true))return reply(503,{error:"DISABLED"});
@@ -70,6 +74,17 @@ export function createPilotAccountHttp({enabled=false,enableInvites=false,enable
         const result=await service.recordInvitationPasswordProof({origin:allowedOrigin,authorization});
         return result?.state==="password_proof_recorded"
           ?reply(200,{state:result.state}):reply(503,{error:"OUTCOME_UNKNOWN"});
+      }
+      if(roleReview){
+        if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==2||
+          !Object.hasOwn(input,"targetId")||!Object.hasOwn(input,"currentRole")||
+          typeof input.targetId!=="string"||!/^\d{9}$/.test(input.targetId)||!ROLES.has(input.currentRole))return reply(400,{error:"INVALID_REQUEST"});
+        const result=await service.reviewDirectoryRoleChange({origin:allowedOrigin,authorization,body:input});
+        if(result?.state==="not_eligible")return reply(200,{state:result.state});
+        if(!["awaiting_session_revocation","ready_for_review","reconciliation_required"].includes(result?.state)||
+          typeof result.requestId!=="string"||!UUID.test(result.requestId)||!ROLES.has(result.previousRole)||!ROLES.has(result.requestedRole)||
+          result.previousRole===result.requestedRole||![result.previousRole,result.requestedRole].includes(input.currentRole))return reply(503,{error:"OUTCOME_UNKNOWN"});
+        return reply(200,{state:result.state,requestId:result.requestId,previousRole:result.previousRole,requestedRole:result.requestedRole});
       }
       if(roleStage||roleActivate){
         const fields=roleStage?["requestId","targetId","expectedRole","requestedRole"]:["requestId","targetId","requestedRole"];

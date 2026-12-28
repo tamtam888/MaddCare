@@ -60,7 +60,7 @@ Live endpoint mounting, provider configuration, operator reconciliation,
 integration ownership and cancellation are not completed here. The role-change
 preparation/finalization candidate now preserves historical requests and
 allows later role changes for activated invitees. See account-changes-review.md
-for remaining role-change UI and verified session-revocation gates. No live grants,
+for the isolated directory role-change UI and remaining verified session-revocation gates. No live grants,
 account, deployment or configuration changed.
 
 Reference: https://supabase.com/docs/reference/javascript/auth-admin-updateuserbyid

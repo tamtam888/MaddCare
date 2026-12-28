@@ -64,7 +64,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, enableRoleReview = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -362,6 +362,25 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
     }catch{throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED");}
   }
 
+  async function reviewDirectoryRoleChange({origin,authorization,body}={}){
+    require(enableRoleReview===true,"DISABLED");
+    require(body&&typeof body==="object"&&!Array.isArray(body)&&Object.keys(body).length===2&&
+      ["targetId","currentRole"].every(k=>Object.hasOwn(body,k))&&validId(body.targetId)&&validRole(body.currentRole),"INVALID_REQUEST");
+    const identity=await authorize(origin,authorization,{operation:"stage_role_change",targetId:body.targetId,expectedRole:body.currentRole});
+    let details;
+    const result=await transaction(identity,async client=>{
+      const response=await client.query("select medicalcare_private.review_directory_role_change($1,$2) as result",[body.targetId,body.currentRole]);
+      const value=response.rows?.[0]?.result;
+      require(value&&["not_eligible","awaiting_session_revocation","ready_for_review","reconciliation_required"].includes(value.state),"INVALID_DATABASE_RESPONSE");
+      if(value.state!=="not_eligible"){
+        require(validUuid(value.requestId)&&validRole(value.previousRole)&&validRole(value.requestedRole)&&
+          value.previousRole!==value.requestedRole&&[value.previousRole,value.requestedRole].includes(body.currentRole),"INVALID_DATABASE_RESPONSE");
+        details={requestId:value.requestId,previousRole:value.previousRole,requestedRole:value.requestedRole};
+      }
+      return value.state;
+    });
+    return details?{state:result.state,...details}:result;
+  }
   // Finalize only after the independently verified provider transition and
   // session revocation. A durable claim precedes the provider mutation.
   async function activateRoleChange({origin,authorization,body}={}){
@@ -396,5 +415,5 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       });
     }catch{throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED");}
   }
-  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,activateRoleChange});
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,reviewDirectoryRoleChange,activateRoleChange});
 }

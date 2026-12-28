@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
-import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH} from '../../server/pilotAccountHttp.js';
+import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -499,9 +499,9 @@ try {
     assert.deepEqual(await (await callActivation(REVIEW_PATH,s,reviewTarget)).json(),{state:'not_eligible'});
     assert.deepEqual(await (await callActivation(REVIEW_PATH,s,{targetId:id(40),requestedRole:'therapist'})).json(),{state:'reconciliation_required',requestId:request(10)});
   });
-  const rolesService=createPilotAccountAdmin({...serviceConfig,enableRoleActivation:true,enableRolePreparation:true,inviteProvider:provider});
+  const rolesService=createPilotAccountAdmin({...serviceConfig,enableRoleActivation:true,enableRolePreparation:true,enableRoleReview:true,inviteProvider:provider});
   const roleBody={requestId:request(110),targetId:id(3),requestedRole:'system_admin'};
-  const roleHttp=createPilotAccountHttp({enabled:true,enableRoleChanges:true,allowedOrigin:origin,service:rolesService});
+  const roleHttp=createPilotAccountHttp({enabled:true,enableRoleChanges:true,enableRoleReview:true,allowedOrigin:origin,service:rolesService});
   const callRole=(path,authorization,b,handler=roleHttp)=>callActivation(path,authorization,b,handler);
   const roleStage=(authorization=m,b=roleBody,expectedRole='therapist')=>rolesService.execute({origin,authorization,body:{operation:'stage_role_change',...b,expectedRole}});
   const roleActivate=(authorization=m,b=roleBody,svc=rolesService)=>svc.activateRoleChange({origin,authorization,body:b});
@@ -569,6 +569,34 @@ try {
     assert.deepEqual(await rows("select therapist_id from public.mc_patients where id_number='888888888'"),[{therapist_id:id(3)}]);
     // Ownerless/reference reconciliation remains conservative.
     await code(()=>roleStage(m,{...roleBody,requestId:request(111),requestedRole:'therapist'},'system_admin'),'FORBIDDEN');
+  });
+  await test('role status is read-only, independently gated, original admin only and does not expose other identity fields',async()=>{
+    const {u,b:inv}=await freshCandidate(47);
+    assert.deepEqual(await activate(s,inv),{state:'activated'});
+    const b={requestId:request(119),targetId:inv.targetId,requestedRole:'system_admin'};
+    const before=activationUpdates;
+    assert.deepEqual(await prepareRole(m,b),{state:'role_staged_pending_signout'});
+    const input={targetId:b.targetId,currentRole:'therapist'};
+    assert.equal((await callRole(ROLE_REVIEW_PATH,m,input,reviewHttp)).status,503);
+    assert.equal((await callRole(ROLE_REVIEW_PATH,s,input)).status,403);
+    assert.equal((await callRole(ROLE_REVIEW_PATH,m,{...input,targetUid:u})).status,400);
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,{...input,currentRole:'admin'})).json(),{state:'not_eligible'});
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(190),u]);
+    const details={requestId:b.requestId,previousRole:'therapist',requestedRole:'system_admin'};
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,input)).json(),{state:'awaiting_session_revocation',...details});
+    await q('delete from auth.sessions where user_id=$1',[u]);
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,input)).json(),{state:'ready_for_review',...details});
+    assert.equal(await activeProfile(u),false);
+    assert.equal(activationUpdates,before);
+    await db.exec('set role authenticated');
+    await assert.rejects(q('select medicalcare_private.review_directory_role_change($1,$2)',[input.targetId,input.currentRole]),e=>e.code==='42501');
+    await db.exec('reset role');
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(191),u]);
+    assert.equal((await callRole(ROLE_ACTIVATE_PATH,m,b)).status,403);
+    assert.equal(activationUpdates,before);
+    await q('delete from auth.sessions where user_id=$1',[u]);
+    assert.deepEqual(await roleActivate(m,b),{state:'role_activated'});
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,{...input,currentRole:'system_admin'})).json(),{state:'not_eligible'});
   });
   await test('previously activated invite can change role without erasing its invitation history',async()=>{
     const b={requestId:request(112),targetId:reviewRequest.targetId,requestedRole:'admin'};

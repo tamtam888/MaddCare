@@ -73,7 +73,7 @@ or session revocation. Real concurrency, session refresh races and live
 Supabase API tests remain unverified. Nothing is wired to an active route.
 
 Required before release: trusted backend mounting with validated claims,
-actual Auth session revocation, role-change UI and cancellation/reconciliation,
+actual Auth session revocation and cancellation/reconciliation,
 explicit linking of
 existing pilot users, checked backup and restore, owner approval, and real
 synthetic login/permission tests on mobile and desktop. No browser
@@ -90,15 +90,33 @@ without erasing the invitation record. The existing actor gate checks both
 invitation and role-change cutoffs. No role change transfers, shares, deletes
 or recreates patient or Intake data.
 
-The server has separate enableRolePreparation and enableRoleActivation
+The server has separate enableRolePreparation, enableRoleReview and enableRoleActivation
 opt-ins and the existing HTTP adapter has an independent enableRoleChanges
-opt-in for /api/pilot/accounts/role-change and /api/pilot/accounts/role-change-activate.
+opt-in for /api/pilot/accounts/role-change, /api/pilot/accounts/role-change-review and /api/pilot/accounts/role-change-activate.
 Only exact directory ID, current/requested role and request ID are accepted;
 no browser Auth UID, password, or email. Server verifies the caller, SQL
 records a claim before the provider call, and the provider verifies the
 correlated UID/email and role. Uncertain replies never trigger blind retries.
 The new SQL and transport tests cover clinical and operational boundaries,
 stale role/session, denied replay, historical invite and repeat transitions,
-and losses/races. Role-change UI, target session-revocation workflow, durable
+and losses/races. Target session-revocation workflow, durable
 operator reconciliation, dedicated server pool and route mounting remain
 unimplemented. All provider behavior is simulated; no live access is granted.
+
+## Existing directory review and approval
+
+The existing directory offers a staged role-change modal only to a verified
+clinical administrator for another active user. The browser flags
+VITE_PILOT_ROLE_CHANGES_ENABLED and VITE_PILOT_ROLE_ACTIVATION_ENABLED are
+independent, disabled by default, and require the existing account-admin flag.
+The read-only review endpoint verifies the original administrator, expected
+current directory role and inactive profile, request claims and correlated
+provider metadata. It exposes only a bounded status and request reference,
+plus the previous and requested roles. A pending Auth session blocks approval;
+ready status is not authorization and finalization rechecks every predicate.
+The existing inactive-account button falls back to invitation review when no
+eligible role change exists. A successful operation requires a verified
+directory reread. Uncertain results stop further actions and expose a reference
+for reconciliation. English and Hebrew/RTL component tests cover this path.
+No routes are mounted, no feature flags enabled, and actual target signout,
+provider verification, durable recovery and device checks remain release gates.
