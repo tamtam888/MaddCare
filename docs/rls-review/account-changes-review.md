@@ -99,7 +99,7 @@ records a claim before the provider call, and the provider verifies the
 correlated UID/email and role. Uncertain replies never trigger blind retries.
 The new SQL and transport tests cover clinical and operational boundaries,
 stale role/session, denied replay, historical invite and repeat transitions,
-and losses/races. Target session-revocation workflow, durable
+and losses/races. Actual provider session-revocation verification, durable
 operator reconciliation, dedicated server pool and route mounting remain
 unimplemented. All provider behavior is simulated; no live access is granted.
 
@@ -118,5 +118,35 @@ The existing inactive-account button falls back to invitation review when no
 eligible role change exists. A successful operation requires a verified
 directory reread. Uncertain results stop further actions and expose a reference
 for reconciliation. English and Hebrew/RTL component tests cover this path.
-No routes are mounted, no feature flags enabled, and actual target signout,
+No routes are mounted, no feature flags enabled, and actual provider session revocation,
 provider verification, durable recovery and device checks remain release gates.
+
+## Target signout candidate
+
+The existing login and isolated invitation verification screen now offer a
+separate role-change mode at /auth/verify-role-change. It is disabled unless
+VITE_PILOT_ROLE_SIGNOUT_ENABLED is explicitly enabled and synthetic fixture
+mode is off. The independent HTTP and service enableRoleSignout flags must
+also be enabled. Only the pending account holder signs in with their existing
+email/password in a nonpersistent client; a password change is not required,
+and no password is sent to the pilot server. The fixed POST
+/api/pilot/accounts/role-change-signout accepts an empty JSON object and a
+verified bearer. The private SQL checks the exact pending role-change request,
+current inactive profile and metadata, a fresh password proof and a matching
+nonexpired Auth session created after the preparation claim. It returns only
+role_signout_verified, without writing Auth, directory or clinical records.
+After rechecking the same isolated account and session, the client calls
+Supabase signOut({scope:"global"}). Uncertain outcomes do not auto-retry and
+never claim approval or activation. All existing sessions must still be absent
+at the separate administrator review and activation gates, including after
+any concurrent sign-in. Provider access JWTs may remain valid until expiry;
+the existing RLS/profile/session and post-activation cutoff checks are essential.
+
+Official reference: https://supabase.com/docs/reference/javascript/auth-signout
+and https://supabase.com/docs/guides/auth/sessions. Synthetic SQL and client
+tests simulate the provider's session removal and verify unrelated accounts
+are unaffected, stale/mismatched sessions are denied, and a newly created
+session still blocks activation. Actual provider behavior, OAuth-only accounts
+(the isolated workflow currently supports password accounts only), durable
+reconciliation and the live endpoint remain release gates. No hosted project,
+real session, deployment, secret or active database has been changed.

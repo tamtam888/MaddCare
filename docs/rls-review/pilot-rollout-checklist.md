@@ -97,6 +97,14 @@ authorization, and cleans up only the fixtures it created. It does not change
 permanent accounts or run in automated CI against Supabase. Real gateway tests
 remain blocked until the prerequisite steps are approved and completed.
 
+Separately rehearse the target role-change signout with multiple synthetic
+password sessions on different devices, a concurrent fresh login, a revoked
+refresh token, stale access JWTs, and an unrelated user. Confirm that the
+profile remains inactive until the independent administrator approval, that
+only post-activation sessions can access the new role, and that the other
+account stays signed in. Test failure/reconciliation and HE/EN mobile flow.
+No actual provider signout was executed in automated isolated tests.
+
 ## 5. Release evidence
 
 Record the commit, successful synthetic PostgreSQL and UI test runs, verified

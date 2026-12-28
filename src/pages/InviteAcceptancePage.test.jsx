@@ -77,3 +77,28 @@ it("uncertain password proof clears credentials and does not offer a blind retry
   expect(screen.queryByLabelText("סיסמה")).not.toBeInTheDocument();
   expect(screen.queryByRole("button",{name:"אימות התחברות והתנתקות"})).not.toBeInTheDocument();
 });
+
+it("role-change form reuses the layout and accepts an existing password without changing it",async()=>{
+  const controller={submit:vi.fn(async()=>"proof_recorded_pending_review"),close:vi.fn()};
+  const factory=vi.fn(()=>controller);
+  window.history.replaceState({},"","/auth/verify-role-change");
+  render(<LanguageProvider><InviteAcceptancePage enabled proofMode roleChange createProofController={factory}/></LanguageProvider>);
+  expect(screen.getByText("אימות והתנתקות לאחר שינוי הרשאה")).toBeInTheDocument();
+  expect(screen.queryByLabelText("סיסמה חדשה")).not.toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("כתובת דוא״ל"),{target:{value:"pending@example.invalid"}});
+  fireEvent.change(screen.getByLabelText("סיסמה"),{target:{value:"existing"}});
+  fireEvent.click(screen.getByRole("button",{name:"אימות התחברות והתנתקות"}));
+  expect(await screen.findByRole("status")).toHaveTextContent("עדיין ממתין לאימות");
+  expect(factory).toHaveBeenCalledWith({roleChange:true});
+  expect(controller.submit).toHaveBeenCalledExactlyOnceWith("pending@example.invalid","existing");
+  expect(screen.queryByLabelText("סיסמה")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button",{name:"English"}));
+  expect(screen.getByRole("status")).toHaveTextContent("still requires administrator verification");
+});
+it("disabled role-change flow never creates a client",()=>{
+  const factory=vi.fn();
+  render(<LanguageProvider><InviteAcceptancePage proofMode roleChange createProofController={factory}/></LanguageProvider>);
+  expect(screen.getByRole("alert")).toHaveTextContent("אינו זמין");
+  expect(screen.queryByLabelText("סיסמה")).not.toBeInTheDocument();
+  expect(factory).not.toHaveBeenCalled();
+});

@@ -85,6 +85,40 @@ as $$
 $$;
 revoke all on function medicalcare_private.role_activation_target(uuid,boolean,boolean,boolean) from public,anon,authenticated,medicalcare_account_operator;
 
+-- Verify the pending target's own fresh password session before the isolated
+-- client requests provider-wide signout. This neither changes Auth nor grants
+-- access. An absent session count is still checked independently at activation.
+create function medicalcare_private.authorize_role_change_signout()
+returns text language plpgsql security definer set search_path=''
+as $$
+declare r medicalcare_private.account_change_requests; c jsonb; proof_at timestamptz;
+begin
+  lock table public.profiles in share row exclusive mode;
+  c:=auth.jwt();
+  select * into r from medicalcare_private.account_change_requests
+    where target_uid=auth.uid() and request_id::text=c->'app_metadata'->>'medicalcare_request_id'
+      and action='role_change' and state in ('role_staged','role_prepared_inactive')
+      and completed_at is null and preparation_claimed_at is not null
+      and activation_claimed_at is null;
+  if not found or auth.uid() is null
+    or c->'app_metadata'->>'medicalcare_therapist_id' is distinct from r.national_id
+    or c->'app_metadata'->>'medicalcare_role' is distinct from r.requested_role
+    or c->'app_metadata'->'medicalcare_active' is distinct from 'false'::jsonb
+    or jsonb_typeof(c->'password_verified_at') is distinct from 'number'
+    or c->>'password_verified_at' !~ '^[0-9]{1,12}$'
+    or medicalcare_private.role_activation_target(r.request_id,false,true,false) is null
+    then raise exception 'Verified pending role change required' using errcode='42501'; end if;
+  proof_at:=pg_catalog.to_timestamp((c->>'password_verified_at')::double precision);
+  if proof_at<date_trunc('second',r.preparation_claimed_at)
+    or proof_at>pg_catalog.now() or proof_at<pg_catalog.now()-interval '10 minutes'
+    or not exists(select 1 from auth.sessions s where s.user_id=r.target_uid and s.id::text=c->>'session_id'
+      and s.created_at>=r.preparation_claimed_at and (s.not_after is null or s.not_after>pg_catalog.now()))
+    then raise exception 'Verified fresh session required' using errcode='42501'; end if;
+  return 'role_signout_verified';
+end $$;
+revoke all on function medicalcare_private.authorize_role_change_signout() from public,anon,authenticated;
+grant execute on function medicalcare_private.authorize_role_change_signout() to medicalcare_account_operator;
+
 -- Read-only directory recovery: only the original eligible clinical admin
 -- sees the pending request and roles, never the Auth identity or credentials.
 -- A readiness observation is not permission to activate.

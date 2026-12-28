@@ -116,11 +116,11 @@ describe("pending invitation fresh password proof",()=>{
   const pending={...user,email};
   const proofSession={...session,user:pending};
   const success=()=>new Response(JSON.stringify({state:"password_proof_recorded"}),{headers:{"content-type":"application/json"}});
-  function proofFixture(){
+  function proofFixture(roleChange=false){
     const auth={signInWithPassword:vi.fn(async()=>({data:{session:proofSession}})),getUser:vi.fn(async()=>({data:{user:pending}})),
       getSession:vi.fn(async()=>({data:{session:proofSession}})),signOut:vi.fn(async()=>({error:null}))};
-    const factory=vi.fn(()=>({auth})),fetcher=vi.fn(async()=>success());
-    return {auth,factory,fetcher,flow:createInvitePasswordProof({factory,fetcher,now})};
+    const factory=vi.fn(()=>({auth})),fetcher=vi.fn(async()=>roleChange?new Response(JSON.stringify({state:"role_signout_verified"}),{headers:{"content-type":"application/json"}}):success());
+    return {auth,factory,fetcher,flow:createInvitePasswordProof({factory,fetcher,now,roleChange})};
   }
   it("sends only the new isolated bearer and empty body, then requests global sign-out",async()=>{
     const f=proofFixture();
@@ -132,6 +132,28 @@ describe("pending invitation fresh password proof",()=>{
       body:"{}",credentials:"omit",redirect:"error",cache:"no-store"}));
     expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"global"});
     expect(await f.flow.submit(email,password)).toBe("invalid");
+  });
+  it("role-change verification accepts an existing password, uses its own endpoint, then signs out only that isolated account",async()=>{
+    const f=proofFixture(true);
+    expect(await f.flow.submit(email,"existing")).toBe("proof_recorded_pending_review");
+    expect(f.auth.signInWithPassword).toHaveBeenCalledExactlyOnceWith({email,password:"existing"});
+    expect(f.fetcher).toHaveBeenCalledExactlyOnceWith("/api/pilot/accounts/role-change-signout",expect.objectContaining({body:"{}",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token}}));
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"global"});
+  });
+  it("role-change signout never accepts an invitation proof or an uncertain server response",async()=>{
+    const f=proofFixture(true);f.fetcher.mockResolvedValueOnce(success());
+    expect(await f.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+  });
+  it("role-change signout denies an active identity and a failed global logout",async()=>{
+    const f=proofFixture(true);
+    f.auth.getUser.mockResolvedValueOnce({data:{user:{...pending,app_metadata:{...pending.app_metadata,medicalcare_active:true}}}});
+    expect(await f.flow.submit(email,password)).toBe("invalid");
+    expect(f.fetcher).not.toHaveBeenCalled();
+    const g=proofFixture(true);g.auth.signOut.mockResolvedValueOnce({error:Error("synthetic")});
+    expect(await g.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(g.auth.signOut.mock.calls).toEqual([[{scope:"global"}],[{scope:"local"}]]);
   });
   it.each([
     {...pending,app_metadata:{...pending.app_metadata,medicalcare_active:true}},

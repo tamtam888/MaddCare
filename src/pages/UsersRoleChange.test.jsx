@@ -98,3 +98,12 @@ it("reconciliation displays the request reference and cannot activate",async()=>
   expect(screen.queryByRole("button",{name:"Approve new role"})).not.toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(1);expect(f.upsert).not.toHaveBeenCalled();
 });
+
+it("waiting review directs the account holder to the existing sign-in screen only when signout is enabled",async()=>{
+  rows[1].active=false;vi.stubEnv("VITE_PILOT_ROLE_SIGNOUT_ENABLED","true");
+  fetcher.mockResolvedValueOnce(reply({state:"awaiting_session_revocation",...details}));
+  mount();fireEvent.click(await screen.findByRole("button",{name:"Check account status"}));
+  expect(await screen.findByText(/Ask the account holder to select Verify and sign out/)).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Approve new role"})).not.toBeInTheDocument();
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});

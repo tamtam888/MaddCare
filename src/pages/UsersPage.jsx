@@ -25,6 +25,7 @@ function copyInvite(therapist) {
 }
 import { useLanguage } from "../i18n/LanguageContext";
 import { syntheticAuth } from "../lib/pilotSession.js";
+import { roleSignoutEnabled } from "../lib/pilotInviteAcceptance";
 import { deactivatePilotAccount, invitePilotAccount, reviewPilotInvitation, activatePilotInvitation, mayDeactivate, mayInvite, mayReview, pilotAccountActionsEnabled, pilotInvitationsEnabled, pilotActivationReviewEnabled, pilotActivationEnabled, stagePilotRoleChange, reviewPilotRoleChange, activatePilotRoleChange, mayChangeRole, mayReviewRole, pilotRoleChangesEnabled, pilotRoleActivationEnabled } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
@@ -839,6 +840,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               reconciliation_required:lang==="he"?"נדרשת בדיקה לפני פעולה נוספת.":"Reconciliation required before another action.",
             })[accountReview.state]}</p>
             {accountReview.kind==="role"&&accountReview.requestedRole&&<p>{lang==="he"?"הרשאה קודמת:":"Previous role:"} {roleLabel(accountReview.previousRole)} | {lang==="he"?"הרשאה מבוקשת:":"Requested role:"} {roleLabel(accountReview.requestedRole)}</p>}
+            {accountReview.kind==="role"&&accountReview.state==="awaiting_session_revocation"&&roleSignoutEnabled(syntheticAuth)&&<p>{lang==="he"?"בקשו מבעל החשבון לבחור באימות והתנתקות לאחר שינוי הרשאה במסך הכניסה. לאחר מכן בדקו שוב את מצב החשבון.":"Ask the account holder to select Verify and sign out after a role change on the sign-in screen. Then check account status again."}</p>}
             {accountReview.state==="reconciliation_required"&&accountReview.requestId&&<p>{lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountReview.requestId}</bdi></p>}
             {(accountReview.kind==="role"?secureRoleActivation:secureActivation)&&accountReview.state==="ready_for_review"&&<button type="button" className="patients-toolbar-button"
               disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>

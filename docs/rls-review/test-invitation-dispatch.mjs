@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
-import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH} from '../../server/pilotAccountHttp.js';
+import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH,ROLE_SIGNOUT_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -597,6 +597,51 @@ try {
     await q('delete from auth.sessions where user_id=$1',[u]);
     assert.deepEqual(await roleActivate(m,b),{state:'role_activated'});
     assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,{...input,currentRole:'system_admin'})).json(),{state:'not_eligible'});
+  });
+  await test('pending role signout verifies only own fresh linked session; no mutation or readiness shortcut',async()=>{
+    const {u,b:inv}=await freshCandidate(48);
+    await activate(s,inv);
+    const b={requestId:request(120),targetId:inv.targetId,requestedRole:'admin'};
+    await prepareRole(m,b);
+    const metadata=(await user(u)).app_metadata;
+    const service=createPilotAccountAdmin({...serviceConfig,enableRoleSignout:true,now:()=>Math.floor(Date.now()/1000)});
+    const handler=createPilotAccountHttp({enabled:true,enableRoleSignout:true,allowedOrigin:origin,service});
+    const tokenFor=(session,method='password',timestamp=Math.floor(Date.now()/1000),claimsMeta=metadata)=>{
+      const now=Math.floor(Date.now()/1000);
+      const claims={iss:issuer,aud:'authenticated',role:'authenticated',is_anonymous:false,sub:u,session_id:session,
+        exp:now+900,iat:now,amr:[{method,timestamp}],app_metadata:claimsMeta};
+      const token='Bearer '+enc({alg:'HS256'})+'.'+enc(claims)+'.synthetic';
+      allowed.set(token,{id:u,is_anonymous:false,email_confirmed_at:'2026-01-01',app_metadata:metadata});
+      return token;
+    };
+    const fresh=sid(201),old=sid(202),foreign=sid(203);
+    await q('insert into auth.sessions(id,user_id) values($1,$2),($3,$4)',[fresh,u,foreign,uid(1)]);
+    await q("insert into auth.sessions(id,user_id,created_at) values($1,$2,now()-interval '1 day')",[old,u]);
+    const token=tokenFor(fresh),run=(authorization=token,input={},h=handler)=>callRole(ROLE_SIGNOUT_PATH,authorization,input,h);
+    const before=await rows('select * from medicalcare_private.account_change_requests where request_id=$1',[b.requestId]);
+    assert.equal((await run(token,{},roleHttp)).status,503);
+    await code(()=>rolesService.authorizeRoleChangeSignout({origin,authorization:token}),'DISABLED');
+    assert.equal((await run(token,{targetUid:uid(1)})).status,400);
+    assert.equal((await run(m)).status,403);
+    assert.equal((await run(tokenFor(fresh,'otp'))).status,403);
+    assert.equal((await run(tokenFor(old))).status,403);
+    assert.equal((await run(tokenFor(foreign))).status,403);
+    assert.equal((await run(tokenFor(fresh,'password',Math.floor(Date.now()/1000)-601))).status,403);
+    assert.equal((await run(tokenFor(fresh,'password',Math.floor(Date.now()/1000),{...metadata,medicalcare_request_id:inv.requestId}))).status,403);
+    assert.deepEqual(await (await run()).json(),{state:'role_signout_verified'});
+    assert.deepEqual(await rows('select * from medicalcare_private.account_change_requests where request_id=$1',[b.requestId]),before);
+    assert.equal(await activeProfile(u),false);
+    assert.equal((await rows('select count(*)::int n from auth.sessions where user_id=$1',[u]))[0].n,2);
+    assert.equal((await callRole(ROLE_ACTIVATE_PATH,m,b)).status,403);
+    await db.exec('set role authenticated');
+    await assert.rejects(q('select medicalcare_private.authorize_role_change_signout()'),e=>e.code==='42501');
+    await db.exec('reset role');
+    // Synthetic simulation of the provider's global signout, not a real API call.
+    await q('delete from auth.sessions where user_id=$1',[u]);
+    assert.equal((await run()).status,403);
+    assert.equal((await rows('select count(*)::int n from auth.sessions where id=$1',[foreign]))[0].n,1);
+    assert.deepEqual(await roleActivate(m,b),{state:'role_activated'});
+    assert.equal((await run()).status,403);
   });
   await test('previously activated invite can change role without erasing its invitation history',async()=>{
     const b={requestId:request(112),targetId:reviewRequest.targetId,requestedRole:'admin'};

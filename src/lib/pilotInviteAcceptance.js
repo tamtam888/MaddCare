@@ -2,11 +2,15 @@ import { createClient } from "@supabase/supabase-js";
 
 const PATH = "/auth/accept-invite";
 export const INVITE_PROOF_PATH = "/auth/verify-invite-password";
+export const ROLE_SIGNOUT_PATH = "/auth/verify-role-change";
+const ROLE_SIGNOUT_API = "/api/pilot/accounts/role-change-signout";
 const PROOF_API = "/api/pilot/accounts/invitation-password-proof";
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES = ["therapist","admin","system_admin"];
 export const isInvitePath = pathname => pathname === PATH || pathname === PATH + "/";
 export const isInviteProofPath = pathname => pathname === INVITE_PROOF_PATH || pathname === INVITE_PROOF_PATH + "/";
+export const isRoleSignoutPath = pathname => pathname === ROLE_SIGNOUT_PATH || pathname === ROLE_SIGNOUT_PATH + "/";
+export const roleSignoutEnabled = synthetic => !synthetic && import.meta.env.VITE_PILOT_ROLE_SIGNOUT_ENABLED === "true";
 export const inviteAcceptanceEnabled = synthetic => !synthetic && import.meta.env.VITE_PILOT_INVITE_ACCEPT_ENABLED === "true";
 export const inviteProofEnabled = synthetic => inviteAcceptanceEnabled(synthetic) && import.meta.env.VITE_PILOT_INVITE_PROOF_ENABLED === "true";
 
@@ -113,12 +117,16 @@ export function createInviteAcceptance({ factory = createInviteClient, now = Dat
 
 // Fresh isolated password login, followed by a server-verified pending-account
 // proof. No clinical session or browser identity latch is touched.
-export function createInvitePasswordProof({factory=createInviteClient,fetcher=globalThis.fetch,now=Date.now}={}){
+export function pendingPasswordIsValid(password,roleChange=false){
+  return roleChange?typeof password==="string"&&password.length>0&&new TextEncoder().encode(password).length<=1024:passwordIsValid(password,password);
+}
+
+export function createInvitePasswordProof({factory=createInviteClient,fetcher=globalThis.fetch,now=Date.now,roleChange=false}={}){
   let closed=false,started=false;
   function close(){closed=true;}
   async function submit(email,password){
     if(closed||started||typeof email!=="string"||email.length>254||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!passwordIsValid(password,password))return "invalid";
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!pendingPasswordIsValid(password,roleChange))return "invalid";
     started=true;
     let client,globalDone=false,submitted=false;
     try{
@@ -137,11 +145,11 @@ export function createInvitePasswordProof({factory=createInviteClient,fetcher=gl
       };
       if(!await sameSession())return "invalid";
       submitted=true;
-      const response=await fetcher(PROOF_API,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
+      const response=await fetcher(roleChange?ROLE_SIGNOUT_API:PROOF_API,{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token},
         body:"{}",credentials:"omit",redirect:"error",cache:"no-store",signal:AbortSignal.timeout(15000)});
       if(!response.ok||!response.headers.get("content-type")?.startsWith("application/json"))return "reconciliation_required";
       const body=await response.json();
-      if(body?.state!=="password_proof_recorded"||Object.keys(body).length!==1||closed)return "reconciliation_required";
+      if(body?.state!==(roleChange?"role_signout_verified":"password_proof_recorded")||Object.keys(body).length!==1||closed)return "reconciliation_required";
       // A successful proof is not activation. Recheck verified pending identity
       // again before requesting revocation of all of THIS account's sessions.
       const check=await client.auth.getUser(session.access_token);

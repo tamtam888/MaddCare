@@ -64,7 +64,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, enableRoleReview = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, enableRoleReview = false, enableRoleSignout = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -266,6 +266,18 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       return "password_proof_recorded";
     });
   }
+  // Only the pending account's own freshly verified password session can
+  // obtain this read-only authorization; no user or request ID is accepted.
+  async function authorizeRoleChangeSignout({origin,authorization}={}){
+    require(enableRoleSignout===true,"DISABLED");
+    require(origin===allowedOrigin,"FORBIDDEN");
+    const identity=await verify(authorization,true);
+    return transaction(identity,async client=>{
+      const result=await client.query("select medicalcare_private.authorize_role_change_signout() as state");
+      require(result.rows?.[0]?.state==="role_signout_verified","INVALID_DATABASE_RESPONSE");
+      return "role_signout_verified";
+    });
+  }
   async function inspectInvitationActivation({origin,authorization,body}={}) {
     require(enableActivationReview === true,"DISABLED");
     require(body && typeof body==="object" && !Array.isArray(body) && Object.keys(body).length===3 &&
@@ -415,5 +427,5 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       });
     }catch{throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED");}
   }
-  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,reviewDirectoryRoleChange,activateRoleChange});
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,authorizeRoleChangeSignout,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,reviewDirectoryRoleChange,activateRoleChange});
 }

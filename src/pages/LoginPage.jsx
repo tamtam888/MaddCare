@@ -1,4 +1,4 @@
-import { INVITE_PROOF_PATH, inviteProofEnabled } from "../lib/pilotInviteAcceptance";
+import { INVITE_PROOF_PATH, inviteProofEnabled, ROLE_SIGNOUT_PATH, roleSignoutEnabled } from "../lib/pilotInviteAcceptance";
 import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
 import { signInPilot, syntheticAuth } from "../lib/pilotSession.js";
@@ -169,6 +169,7 @@ export default function LoginPage() {
             {submitting ? t('signingIn') : t('signIn')}
           </button>
         </form>
+        {roleSignoutEnabled(syntheticAuth)&&<div className="login-form"><a href={ROLE_SIGNOUT_PATH}>{lang==="he"?"אימות והתנתקות לאחר שינוי הרשאה":"Verify and sign out after a role change"}</a></div>}
         {inviteProofEnabled(syntheticAuth)&&<div className="login-form"><a href={INVITE_PROOF_PATH}>{lang==="he"?"אימות התחברות לחשבון חדש":"Verify sign-in for a new account"}</a></div>}
       </div>
     </div>
