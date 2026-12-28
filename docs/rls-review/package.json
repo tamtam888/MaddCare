@@ -3,6 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "scripts": { "test": "node test-rls.mjs" },
+  "scripts": { "test": "node test-rls.mjs && node test-account-deactivation.mjs" },
   "dependencies": { "@electric-sql/pglite": "0.3.15" }
 }
