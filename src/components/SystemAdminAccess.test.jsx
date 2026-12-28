@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import "@testing-library/jest-dom/vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -50,7 +50,7 @@ beforeEach(async () => {
   auth = await import("../lib/pilotSession");
   App = (await import("../App")).default;
 });
-afterEach(() => { cleanup(); auth?.clearPilotIdentity(); localStorage.clear(); vi.unstubAllEnvs(); });
+afterEach(() => { cleanup(); auth?.clearPilotIdentity(); localStorage.clear(); rows[1].active=true; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 function LocationProbe() {
   const location = useLocation();
@@ -66,7 +66,7 @@ describe("directory-only administrator, synthetic authenticated profile", () => 
       expect(screen.getByText("System administrator")).toBeInTheDocument();
       expect(screen.getByTestId("route")).toHaveTextContent("/users");
       expect(f.usePatients).not.toHaveBeenCalled();
-      expect(screen.queryAllByRole("button", { name: /edit|delete|export|import|add user/i }).length).toBe(0);
+      expect(screen.queryAllByRole("button", { name: /edit|delete|export|import|add user|deactivate/i }).length).toBe(0);
       expect(f.from.mock.calls.every(([table]) => table === "profiles")).toBe(true);
     });
   it("uses the Hebrew directory and RTL", async () => {
@@ -119,4 +119,60 @@ it("keeps the disabled invitation callback outside all verified clinical and dir
   expect(f.usePatients).not.toHaveBeenCalled();
   expect(f.getSession).not.toHaveBeenCalled();
   expect(f.from).not.toHaveBeenCalled();
+});
+
+describe("opt-in secure account deactivation",()=>{
+  function enable(){
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");
+    vi.spyOn(window,"confirm").mockReturnValue(true);
+  }
+  it("only offers a distinct therapist, confirms and refreshes from directory after committed success",async()=>{
+    enable();
+    const fetcher=vi.fn(async()=>{
+      rows[1].active=false;
+      return new Response(JSON.stringify({state:"deactivated"}),{status:200,headers:{"Content-Type":"application/json"}});
+    });
+    vi.stubGlobal("fetch",fetcher);
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    const button=await screen.findByRole("button",{name:"Deactivate account"});
+    expect(screen.getAllByRole("button",{name:"Deactivate account"})).toHaveLength(1);
+    fireEvent.click(button);
+    expect(await screen.findByText("Account deactivated. Patient records were preserved.")).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url,options]=fetcher.mock.calls[0];
+    expect(url).toBe("/api/pilot/accounts/deactivate");
+    expect(options).toMatchObject({method:"POST",credentials:"omit",redirect:"error",cache:"no-store",headers:{Authorization:"Bearer synthetic-token"}});
+    expect(JSON.parse(options.body)).toEqual({requestId:expect.stringMatching(/^[a-f0-9-]{36}$/i),targetId:"100000001",expectedRole:"therapist"});
+    expect(screen.queryByRole("button",{name:"Deactivate account"})).not.toBeInTheDocument();
+    expect(f.usePatients).not.toHaveBeenCalled();
+  });
+  it("cancelled confirmation makes no request",async()=>{
+    enable();
+    window.confirm.mockReturnValue(false);
+    const fetcher=vi.fn();vi.stubGlobal("fetch",fetcher);
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button",{name:"Deactivate account"}));
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("uncertain response holds further changes and does not pretend account is inactive",async()=>{
+    enable();
+    const fetcher=vi.fn().mockRejectedValue(Error("synthetic network outage"));vi.stubGlobal("fetch",fetcher);
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    const button=await screen.findByRole("button",{name:"Deactivate account"});
+    fireEvent.click(button);
+    expect(await screen.findByText(/The outcome is uncertain/)).toBeInTheDocument();
+    expect(button).toBeDisabled();
+    expect(rows[1].active).toBe(true);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("Hebrew operation is available without mounting clinical hooks; authorization failure is not a success",async()=>{
+    enable();localStorage.setItem("mc_ui_lang","he");
+    const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify({error:"REAUTH_REQUIRED"}),{status:403,headers:{"Content-Type":"application/json"}}));
+    vi.stubGlobal("fetch",fetcher);
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole("button",{name:"השבתת חשבון"}));
+    expect(await screen.findByText(/יש להתחבר מחדש לפני שינוי הרשאות/)).toBeInTheDocument();
+    expect(screen.queryByText("החשבון הושבת. תיקי המטופלים נשמרו.")).not.toBeInTheDocument();
+    expect(f.usePatients).not.toHaveBeenCalled();
+  });
 });

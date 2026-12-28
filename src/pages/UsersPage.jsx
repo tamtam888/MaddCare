@@ -25,6 +25,7 @@ function copyInvite(therapist) {
 }
 import { useLanguage } from "../i18n/LanguageContext";
 import { syntheticAuth } from "../lib/pilotSession.js";
+import { deactivatePilotAccount, mayDeactivate, pilotAccountActionsEnabled } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -333,6 +334,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const { isAdmin, therapistId, role } = useAuthContext();
   const canViewDirectory = isAdmin || (!syntheticAuth && role === "system_admin");
   const { t, lang } = useLanguage();
+  const secureActions = pilotAccountActionsEnabled() && canViewDirectory;
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
@@ -348,6 +350,10 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const [loading, setLoading] = useState(true);
   const [loadFailed, setLoadFailed] = useState(false);
   const importFileRef = useRef(null);
+  const accountBusy = useRef(false);
+  const [accountPending,setAccountPending] = useState(false);
+  const [accountNotice,setAccountNotice] = useState(null);
+  const [accountHold,setAccountHold] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -469,6 +475,36 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
       await deleteTherapist(target);
     } catch (e) {
       console.error("[UsersPage] deleteTherapist failed:", e);
+    }
+  }
+
+  async function onDeactivate(target) {
+    if(!secureActions || accountBusy.current || accountHold || loadFailed ||
+        !mayDeactivate({role,therapistId},target))return;
+    if(!window.confirm(lang==="he" ? "להשבית את החשבון? תיקי המטופלים לא יימחקו." : "Deactivate this account? Patient records will not be deleted."))return;
+    const requestId=globalThis.crypto.randomUUID();
+    accountBusy.current=true;
+    setAccountPending(true);
+    setAccountNotice(null);
+    try {
+      await deactivatePilotAccount({requestId,target});
+      try {
+        const list=await getAllTherapists();
+        if(!Array.isArray(list) || !list.some(item=>normalizeString(item.idNumber)===target.idNumber&&item.active===false))throw Error();
+        setItems(list.map(normalizeTherapistRecord));
+        setAccountNotice({code:"DEACTIVATED"});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);
+        setAccountNotice({code:"RELOAD_REQUIRED",requestId});
+      }
+    }catch(error){
+      const shortCodes=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"];
+      const code=shortCodes.includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId});
+    }finally{
+      accountBusy.current=false;
+      setAccountPending(false);
     }
   }
 
@@ -648,7 +684,16 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
           <h1 className="patients-page-title">{pageTitle}</h1>
           <p className="patients-page-subtitle">{pageSubtitle}</p>
           {loadFailed && <p role="alert">{lang === "he" ? "לא ניתן לאמת את רשימת המשתמשים. נסו להתחבר מחדש." : "Unable to verify the user directory. Please sign in again."}</p>}
-          {!syntheticAuth && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
+          {!syntheticAuth && !secureActions && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
+          {secureActions && accountNotice && <p role={accountNotice.code==="DEACTIVATED"?"status":"alert"}>
+            {({
+              DEACTIVATED:lang==="he"?"החשבון הושבת. תיקי המטופלים נשמרו.":"Account deactivated. Patient records were preserved.",
+              RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההשבתה, אך הרשימה לא אומתה. התחברו מחדש לפני שינוי נוסף.":"The server confirmed deactivation, but the directory could not be verified. Sign in again before another change.",
+              REAUTH_REQUIRED:lang==="he"?"יש להתחבר מחדש לפני שינוי הרשאות.":"Sign in again before changing access.",
+              OUTCOME_UNKNOWN:lang==="he"?"תוצאת הפעולה אינה ודאית. אין לנסות שוב לפני בדיקה.":"The outcome is uncertain. Do not retry before reconciliation.",
+            })[accountNotice.code] || (lang==="he"?"הפעולה לא אושרה.":"The action was not authorized.")}
+            {accountNotice.requestId && <> {lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountNotice.requestId}</bdi></>}
+          </p>}
         </div>
 
         <div className="patients-page-header-actions">
@@ -767,6 +812,12 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                     system_admin: lang === "he" ? "מנהל תפעולי" : "System administrator",
                   })[usr.role] || (lang === "he" ? "לא מזוהה" : "Unknown")}</td>}
                   <td className="users-row-actions">
+                    {secureActions && mayDeactivate({role,therapistId},usr) &&
+                      <button type="button" className="patients-toolbar-button" disabled={accountPending||accountHold||loadFailed}
+                        onClick={()=>void onDeactivate(usr)}
+                        aria-label={lang==="he"?"השבתת חשבון":"Deactivate account"}>
+                        {lang==="he"?"השבתה":"Deactivate"}
+                      </button>}
                     {isAdmin && syntheticAuth ? (
                       <button
                         type="button"

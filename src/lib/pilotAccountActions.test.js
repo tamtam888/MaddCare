@@ -1,0 +1,61 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+const f=vi.hoisted(()=>({identity:vi.fn(),verify:vi.fn(),session:vi.fn()}));
+vi.mock("./supabase",()=>({supabase:{auth:{getSession:f.session}}}));
+vi.mock("./pilotSession",()=>({syntheticAuth:false,requirePilotIdentity:f.identity,verifyPilotSession:f.verify}));
+import {deactivatePilotAccount,mayDeactivate} from "./pilotAccountActions";
+const actor={userId:"synthetic-actor",therapistId:"100000001",role:"system_admin"};
+const target={idNumber:"100000002",role:"therapist",active:true};
+const requestId="00000000-0000-4000-8000-000000000001";
+const run=()=>deactivatePilotAccount({requestId,target});
+const session={data:{session:{access_token:"synthetic-token",user:{id:actor.userId}}}};
+const reply=(body,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
+let fetcher;
+beforeEach(()=>{
+  vi.resetAllMocks();vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");
+  f.identity.mockReturnValue(actor);f.verify.mockResolvedValue(actor);f.session.mockResolvedValue(session);
+  fetcher=vi.fn().mockResolvedValue(reply({state:"deactivated"}));vi.stubGlobal("fetch",fetcher);
+});
+afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
+describe("secure account action client",()=>{
+  it("rejects inactive, unknown, malformed, self and elevated targets for system admins",()=>{
+    expect(mayDeactivate(actor,target)).toBe(true);
+    for(const patch of [{active:false},{role:"unknown"},{idNumber:"x"},{idNumber:actor.therapistId},{role:"admin"},{role:"system_admin"}]){
+      expect(mayDeactivate(actor,{...target,...patch})).toBe(false);
+    }
+    expect(mayDeactivate({...actor,role:"therapist"},target)).toBe(false);
+    expect(mayDeactivate({...actor,role:"admin"},{...target,role:"system_admin"})).toBe(true);
+  });
+  it("disabled or malformed request never fetches",async()=>{
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","false");
+    await expect(run()).rejects.toThrow("DISABLED");
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");
+    await expect(deactivatePilotAccount({requestId:"bad",target})).rejects.toThrow("INVALID_REQUEST");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("changed identity before dispatch rejects without fetch",async()=>{
+    f.verify.mockResolvedValue({...actor,role:"admin"});
+    await expect(run()).rejects.toThrow("AUTH_REQUIRED");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("token rotation before dispatch rejects without fetch",async()=>{
+    f.session.mockResolvedValueOnce(session).mockResolvedValueOnce({data:{session:{...session.data.session,access_token:"different"}}});
+    await expect(run()).rejects.toThrow("AUTH_REQUIRED");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("does not treat SPA fallback HTML or unknown 2xx state as a successful update",async()=>{
+    fetcher.mockResolvedValueOnce(new Response("<html>synthetic</html>",{headers:{"content-type":"text/html"}}))
+      .mockResolvedValueOnce(reply({state:"reserved"}));
+    await expect(run()).rejects.toThrow("OUTCOME_UNKNOWN");
+    await expect(run()).rejects.toThrow("OUTCOME_UNKNOWN");
+  });
+  it("session changes after dispatch cannot report success to new identity",async()=>{
+    fetcher.mockImplementation(async()=>{f.identity.mockReturnValue({...actor,userId:"another"});return reply({state:"deactivated"});});
+    await expect(run()).rejects.toThrow("OUTCOME_UNKNOWN");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("does not retry an ambiguous response and passes only safe error codes",async()=>{
+    fetcher.mockResolvedValue(reply({error:"synthetic secret error"},503));
+    await expect(run()).rejects.toThrow("OUTCOME_UNKNOWN");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});

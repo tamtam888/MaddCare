@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from '@electric-sql/pglite';
 import { createPilotAccountAdmin } from '../../server/pilotAccountAdmin.js';
+import {createPilotAccountHttp,DEACTIVATE_PATH} from '../../server/pilotAccountHttp.js';
 
 const db = new PGlite();
 const file = name => readFile(new URL(name, import.meta.url),'utf8');
@@ -146,6 +147,45 @@ try {
     await code(()=>execute(admin,op('reserve_invitation',9,'100000009',{requestedRole:'therapist'})),'OUTCOME_UNKNOWN');
     assert.equal(released.at(-1),true);
     assert.equal((await rows("select count(*)::int n from medicalcare_private.account_change_requests where request_id=$1",[request(9)]))[0].n,1);
+  });
+  const http=createPilotAccountHttp({enabled:true,allowedOrigin:origin,service:createPilotAccountAdmin(config)});
+  const httpBody={requestId:request(12),targetId:A,expectedRole:'therapist'};
+  const httpCall=(authorization=admin,body=httpBody,headers={},method='POST',url=origin+DEACTIVATE_PATH,handler=http)=>handler(new Request(url,{
+    method,headers:{origin,authorization,'content-type':'application/json',...headers},...(method==='POST'?{body:typeof body==='string'?body:JSON.stringify(body)}:{})
+  }));
+  await test('HTTP disabled, wrong origin/method/path/type and extra operation rejected before Auth',async()=>{
+    const before=requests.length;
+    for(const [args,status] of [
+      [[admin,httpBody,{},'POST',origin+DEACTIVATE_PATH,createPilotAccountHttp()],503],
+      [[admin,httpBody,{origin:'https://other.example.invalid'}],403],
+      [[admin,httpBody,{},'GET'],405],
+      [[admin,httpBody,{},'POST',origin+DEACTIVATE_PATH+'?retry=1'],404],
+      [[admin,httpBody,{'content-type':'text/plain'}],415],
+      [[admin,{...httpBody,operation:'reserve_invitation'}],400],
+      [[admin,'x'.repeat(2050)],400],
+      [['Bearer invalid'],401],
+    ])assert.equal((await httpCall(...args)).status,status);
+    assert.equal(requests.length,before);
+  });
+  await test('HTTP uses actual private transport and cannot bypass therapist or stale role restrictions',async()=>{
+    assert.equal((await httpCall(therapist)).status,403);
+    assert.equal((await httpCall(admin,{...httpBody,expectedRole:'admin'})).status,403);
+    assert.equal(await active(A),true);
+  });
+  await test('HTTP deactivation returns only committed state; exact retry does not delete patient records',async()=>{
+    const r=await httpCall();
+    assert.equal(r.status,200);
+    assert.equal(r.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await r.json(),{state:'deactivated'});
+    assert.equal(await active(A),false);
+    assert.deepEqual(await (await httpCall()).json(),{state:'already_applied'});
+    assert.equal((await rows('select count(*)::int n from public.mc_patients'))[0].n,1);
+  });
+  await test('HTTP suppresses raw error details and reports uncertain commit without automatic retry',async()=>{
+    const fake=createPilotAccountHttp({enabled:true,allowedOrigin:origin,service:{execute:async()=>{throw Error('synthetic sensitive detail');}}});
+    const r=await httpCall(admin,httpBody,{},'POST',origin+DEACTIVATE_PATH,fake);
+    assert.equal(r.status,409);
+    assert.deepEqual(await r.json(),{error:'OUTCOME_UNKNOWN'});
   });
   await test('all database connections were released',()=>assert.equal(released.length,connections));
   console.log(`${count} synthetic account-transport assertions passed.`);
