@@ -4,9 +4,7 @@ No deployment, external service, new package, real account, database or
 credentials changed. Keep the live directory read-only until explicitly
 approved. VITE_PILOT_ACCOUNT_ADMIN_ENABLED defaults to off; synthetic/
 portfolio fixtures retain their existing UI and never call this endpoint.
-Only deactivation is introduced, using the previously reviewed private
-SQL and server transport. It freezes access rather than deleting users,
-clinical records or changing ownership. Other operations are still disabled.
+Deactivation and invitation dispatch are introduced, using the previously reviewed private SQL and server transport. Deactivation freezes access rather than deleting users, clinical records or changing ownership. Invitation creates an inactive profile only. The independent invitation flag VITE_PILOT_INVITES_ENABLED and server enableInvites both default off. Activation and role changes are not exposed.
 
 - The current UsersPage offers a confirmed deactivation action only for an
   eligible separate active account. A clinical admin can administer roles
@@ -25,12 +23,9 @@ clinical records or changing ownership. Other operations are still disabled.
   persist this hold; server idempotency and target active checks remain
   authoritative. Durable reconciliation UI remains a rollout prerequisite.
 - The separate Web Request/Response handler is disabled unless configured
-  with the exact HTTPS pilot origin and reviewed injected service. It
-  accepts only POST /api/pilot/accounts/deactivate, exact Origin, bounded
-  JSON (2048 bytes), an explicit bearer token and three allowlisted fields.
+  with the exact HTTPS pilot origin and reviewed injected service. It accepts only POST /api/pilot/accounts/deactivate and the separately disabled POST /api/pilot/accounts/invite, exact Origin, bounded JSON (2048 bytes), explicit bearer token and exact allowlisted fields.
   No CORS, cookies, arbitrary URLs/operations or raw upstream error bodies.
-  It forwards only the fixed deactivate operation to the existing verified
-  server transport, which in turn checks current Auth user, recent login,
+  It forwards only the fixed deactivate or invitation dispatch operation to the existing verified server transport, which in turn checks current Auth user, recent login,
   directory role and SQL authority. The handler returns only a committed
   state or fixed error code, with no-store. HTTP test executes real PGlite
   policy/transport functions against synthetic Auth responses.
@@ -42,7 +37,7 @@ clinical records or changing ownership. Other operations are still disabled.
   no sensitive logging, verified proxy origin mapping and no service-key
   exposure. Confirm actual Supabase RLS and token refresh behavior. The
   frontend deliberately refuses the SPA HTML fallback as uncertain.
-- Invitation, activation, role-change and proof UI/transport remain pending;
+- Invitation uses the existing directory modal style with a distinct safe form: name, unique directory ID, email and requested role, never a password. The operational administrator can invite therapists only. The clinical administrator can select the three proposed roles. Explicit confirmation precedes the request. The response must be linked_inactive followed by a verified inactive directory row; uncertain outcomes hold subsequent actions and show the request reference. No real email was sent. Activation, role-change and proof UI/transport remain pending;
   do not expose role-change staging until the completion and recovery
   lifecycle is fully available. Verify directory refresh, revoked user on
   another device, system versus clinical admin, and mobile/RTL before
@@ -53,4 +48,4 @@ default, allowed target, cancel, confirmed refresh, uncertain network and
 Hebrew/English restrictions), client boundary tests (session change,
 unknown result, disabled flag, invalid targets and no blind retries), and
 private synthetic HTTP transport tests (scope, body/method/origin, clinical
-restriction, actual deactivation and unchanged patient records).
+restriction, actual deactivation and unchanged patient records). Invitation tests additionally cover independent opt-in, unauthorized/extra fields, synthetic provider dispatch, no duplicate send, uncertain result, matching inactive directory refresh, Hebrew/RTL and no admin-supplied password. Invitation request references must still be recoverable through a reviewed operator directory workflow after reload; no automatic activation or retry is exposed.

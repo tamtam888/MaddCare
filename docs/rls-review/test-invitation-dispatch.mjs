@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
+import {createPilotAccountHttp,INVITE_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -399,6 +400,41 @@ try {
     assert.deepEqual(await activation.execute({origin,authorization:s,body:{operation:'deactivate',requestId:request(90),targetId,expectedRole:'therapist'}}),{state:'deactivated'});
     assert.deepEqual(await activate(),{state:'already_activated'});
     assert.equal(await activeProfile(target),false);
+  });
+  const http=createPilotAccountHttp({enabled:true,enableInvites:true,allowedOrigin:origin,service});
+  const callInvite=(authorization,b,handler=http,requestOrigin=origin)=>handler(new Request(origin+INVITE_PATH,{
+    method:'POST',headers:{origin:requestOrigin,authorization,'content-type':'application/json'},body:JSON.stringify(b)
+  }));
+  const inviteBody=body(40,90);
+  await test('invitation HTTP requires independent opt-in and exact fields and verified role',async()=>{
+    const before=invites;
+    assert.equal((await callInvite(s,inviteBody,createPilotAccountHttp({enabled:true,allowedOrigin:origin,service}))).status,503);
+    assert.equal((await callInvite(s,inviteBody,http,'https://other.example.invalid')).status,403);
+    assert.equal((await callInvite(s,{...inviteBody,password:'synthetic'})).status,400);
+    assert.equal((await callInvite(a,inviteBody)).status,403);
+    assert.equal((await callInvite(s,{...inviteBody,requestedRole:'admin'})).status,403);
+    assert.equal(invites,before);
+  });
+  await test('HTTP invitation links inactive account, never returns UID or sends duplicate',async()=>{
+    const before=invites;
+    const r=await callInvite(s,inviteBody);
+    assert.equal(r.status,200);
+    assert.deepEqual(await r.json(),{state:'linked_inactive'});
+    const [p]=await rows('select active,password,role,auth_user_id from public.profiles where national_id=$1',[inviteBody.targetId]);
+    assert.equal(p.active,false);assert.equal(p.password,null);assert.equal(p.role,'therapist');
+    assert.equal((await user(p.auth_user_id)).app_metadata.medicalcare_active,false);
+    assert.deepEqual(await (await callInvite(s,inviteBody)).json(),{state:'linked_inactive'});
+    assert.equal(invites,before+1);
+  });
+  await test('HTTP uncertain invitation outcome exposes only fixed reconciliation state and never resends',async()=>{
+    const b=body(41,91);const before=invites;
+    behavior='lost';
+    const r=await callInvite(s,b);behavior='normal';
+    assert.equal(r.status,409);
+    assert.deepEqual(await r.json(),{error:'INVITATION_RECONCILIATION_REQUIRED'});
+    assert.deepEqual(await (await callInvite(s,b)).json(),{state:'reconciliation_required'});
+    assert.equal(invites,before+1);
+    assert.deepEqual(await rows('select active from public.profiles where national_id=$1',[b.targetId]),[]);
   });
   console.log(`${count} synthetic invitation-dispatch, readiness and finalization assertions passed.`);
 } finally {await db.close();}

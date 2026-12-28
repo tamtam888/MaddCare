@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const f=vi.hoisted(()=>({identity:vi.fn(),verify:vi.fn(),session:vi.fn()}));
 vi.mock("./supabase",()=>({supabase:{auth:{getSession:f.session}}}));
 vi.mock("./pilotSession",()=>({syntheticAuth:false,requirePilotIdentity:f.identity,verifyPilotSession:f.verify}));
-import {deactivatePilotAccount,mayDeactivate} from "./pilotAccountActions";
+import {deactivatePilotAccount,mayDeactivate,invitePilotAccount,mayInvite} from "./pilotAccountActions";
 const actor={userId:"synthetic-actor",therapistId:"100000001",role:"system_admin"};
 const target={idNumber:"100000002",role:"therapist",active:true};
 const requestId="00000000-0000-4000-8000-000000000001";
@@ -57,5 +57,28 @@ describe("secure account action client",()=>{
     fetcher.mockResolvedValue(reply({error:"synthetic secret error"},503));
     await expect(run()).rejects.toThrow("OUTCOME_UNKNOWN");
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("secure invitation client",()=>{
+  const invitation={requestId,targetId:"100000002",requestedRole:"therapist",email:"Dummy@Example.invalid",displayName:"Synthetic Therapist"};
+  it("independent disabled flag, privileged role and self invitation are blocked",async()=>{
+    vi.stubEnv("VITE_PILOT_INVITES_ENABLED","false");
+    await expect(invitePilotAccount(invitation)).rejects.toThrow("DISABLED");
+    vi.stubEnv("VITE_PILOT_INVITES_ENABLED","true");
+    expect(mayInvite(actor,"admin")).toBe(false);
+    expect(mayInvite({...actor,role:"admin"},"system_admin")).toBe(true);
+    await expect(invitePilotAccount({...invitation,requestedRole:"admin"})).rejects.toThrow("FORBIDDEN");
+    await expect(invitePilotAccount({...invitation,targetId:actor.therapistId})).rejects.toThrow("FORBIDDEN");
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it("sends only approved fields with shared session boundary and requires inactive state",async()=>{
+    vi.stubEnv("VITE_PILOT_INVITES_ENABLED","true");
+    fetcher.mockResolvedValueOnce(reply({state:"linked_inactive"})).mockResolvedValueOnce(reply({state:"activated"}));
+    await expect(invitePilotAccount(invitation)).resolves.toBe("linked_inactive");
+    const [url,options]=fetcher.mock.calls[0];
+    expect(url).toBe("/api/pilot/accounts/invite");
+    expect(JSON.parse(options.body)).toEqual({...invitation,email:"dummy@example.invalid"});
+    await expect(invitePilotAccount(invitation)).rejects.toThrow("OUTCOME_UNKNOWN");
   });
 });

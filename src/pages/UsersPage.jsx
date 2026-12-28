@@ -25,7 +25,7 @@ function copyInvite(therapist) {
 }
 import { useLanguage } from "../i18n/LanguageContext";
 import { syntheticAuth } from "../lib/pilotSession.js";
-import { deactivatePilotAccount, mayDeactivate, pilotAccountActionsEnabled } from "../lib/pilotAccountActions";
+import { deactivatePilotAccount, invitePilotAccount, mayDeactivate, mayInvite, pilotAccountActionsEnabled, pilotInvitationsEnabled } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -335,6 +335,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const canViewDirectory = isAdmin || (!syntheticAuth && role === "system_admin");
   const { t, lang } = useLanguage();
   const secureActions = pilotAccountActionsEnabled() && canViewDirectory;
+  const secureInvites = pilotInvitationsEnabled() && canViewDirectory;
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
@@ -354,6 +355,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const [accountPending,setAccountPending] = useState(false);
   const [accountNotice,setAccountNotice] = useState(null);
   const [accountHold,setAccountHold] = useState(false);
+  const [inviteRole,setInviteRole] = useState("therapist");
 
   useEffect(() => {
     let cancelled = false;
@@ -426,6 +428,8 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   function closeModal() {
+    if(mode==="invite"&&accountBusy.current)return;
+    if(mode==="invite")setDraft(defaultDraft());
     setIsModalOpen(false);
   }
 
@@ -505,6 +509,42 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     }finally{
       accountBusy.current=false;
       setAccountPending(false);
+    }
+  }
+
+  function openInvitation(){
+    if(!secureInvites||accountBusy.current||accountHold||loadFailed)return;
+    setDraft(defaultDraft());setInviteRole("therapist");setMode("invite");
+    setErrors({});setIsModalOpen(true);
+  }
+
+  async function onInvite(event){
+    event.preventDefault();
+    if(!secureInvites||accountBusy.current||accountHold||loadFailed||!mayInvite({role},inviteRole))return;
+    const targetId=draft.idNumber.trim(), email=draft.email.trim(), displayName=draft.fullName.trim();
+    if(!/^\d{9}$/.test(targetId)||targetId===therapistId||items.some(item=>item.idNumber===targetId)||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||!displayName||displayName.length>120){
+      setErrors({invite:lang==="he"?"יש להזין שם, דוא״ל ומספר מזהה ייחודי בן 9 ספרות.":"Enter a name, email and unique 9-digit directory ID."});return;
+    }
+    if(!window.confirm(lang==="he"?"לשלוח הזמנה לחשבון זה? הוא יישאר חסום עד לאישור מנהל.":"Send this invitation? Access remains blocked until administrator approval."))return;
+    const requestId=globalThis.crypto.randomUUID();
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setErrors({});
+    try{
+      const state=await invitePilotAccount({requestId,targetId,requestedRole:inviteRole,email,displayName});
+      if(state!=="linked_inactive")throw Error("OUTCOME_UNKNOWN");
+      try{
+        const list=await getAllTherapists();
+        if(!Array.isArray(list)||!list.some(item=>item.idNumber===targetId&&item.active===false&&item.role===inviteRole))throw Error();
+        setItems(list.map(normalizeTherapistRecord));setAccountNotice({code:"INVITED",requestId});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);setAccountNotice({code:"INVITE_RELOAD_REQUIRED",requestId});
+      }
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId});
+    }finally{
+      setDraft(defaultDraft());setIsModalOpen(false);accountBusy.current=false;setAccountPending(false);
     }
   }
 
@@ -685,8 +725,10 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
           <p className="patients-page-subtitle">{pageSubtitle}</p>
           {loadFailed && <p role="alert">{lang === "he" ? "לא ניתן לאמת את רשימת המשתמשים. נסו להתחבר מחדש." : "Unable to verify the user directory. Please sign in again."}</p>}
           {!syntheticAuth && !secureActions && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
-          {secureActions && accountNotice && <p role={accountNotice.code==="DEACTIVATED"?"status":"alert"}>
+          {secureActions && accountNotice && <p role={["DEACTIVATED","INVITED"].includes(accountNotice.code)?"status":"alert"}>
             {({
+              INVITED:lang==="he"?"ההזמנה נרשמה. החשבון ממתין להפעלה באישור מנהל.":"Invitation recorded. The account awaits administrator activation.",
+              INVITE_RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההזמנה, אך הרשימה לא אומתה. התחברו מחדש לפני פעולה נוספת.":"The server confirmed the invitation, but the directory could not be verified. Sign in again before another action.",
               DEACTIVATED:lang==="he"?"החשבון הושבת. תיקי המטופלים נשמרו.":"Account deactivated. Patient records were preserved.",
               RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההשבתה, אך הרשימה לא אומתה. התחברו מחדש לפני שינוי נוסף.":"The server confirmed deactivation, but the directory could not be verified. Sign in again before another change.",
               REAUTH_REQUIRED:lang==="he"?"יש להתחבר מחדש לפני שינוי הרשאות.":"Sign in again before changing access.",
@@ -697,6 +739,8 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         </div>
 
         <div className="patients-page-header-actions">
+          {secureInvites && <button type="button" className="patients-add-button" disabled={accountPending||accountHold||loading||loadFailed}
+            onClick={openInvitation}><Plus size={18}/>{lang==="he"?"הזמנת משתמש":"Invite user"}</button>}
           {isAdmin && syntheticAuth ? (
             <>
               <button
@@ -860,13 +904,45 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         <div className="users-modal-backdrop" role="dialog" aria-modal="true">
           <div className="users-modal">
             <div className="users-modal-header">
-              <div className="users-modal-title">{mode === "create" ? t('addUserModal') : t('editUserModal')}</div>
+              <div className="users-modal-title">{mode==="invite" ? (lang==="he"?"הזמנת משתמש":"Invite user") : mode === "create" ? t('addUserModal') : t('editUserModal')}</div>
               <button type="button" className="users-modal-close" onClick={closeModal} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
 
-            <form className="users-modal-body" onSubmit={onSubmit}>
+            {mode==="invite" ? <form className="users-modal-body" onSubmit={onInvite}>
+              <div className="users-form-grid">
+                <label className="users-field users-field-full">
+                  <span className="users-label">{t("labelFullName")}</span>
+                  <input className="users-input" value={draft.fullName} onChange={e=>setDraft(p=>({...p,fullName:e.target.value}))}
+                    autoComplete="off" maxLength={120} required disabled={accountPending}/>
+                </label>
+                <label className="users-field">
+                  <span className="users-label">{t("labelIdNumber")}</span>
+                  <input className="users-input" value={draft.idNumber} onChange={e=>setDraft(p=>({...p,idNumber:e.target.value}))}
+                    inputMode="numeric" pattern="[0-9]{9}" maxLength={9} autoComplete="off" required disabled={accountPending}/>
+                </label>
+                <label className="users-field">
+                  <span className="users-label">{t("labelEmail")}</span>
+                  <input className="users-input" type="email" value={draft.email} onChange={e=>setDraft(p=>({...p,email:e.target.value}))}
+                    maxLength={254} autoComplete="off" required disabled={accountPending}/>
+                </label>
+                <label className="users-field users-field-full">
+                  <span className="users-label">{lang==="he"?"הרשאה":"Role"}</span>
+                  <select className="users-input" value={inviteRole} onChange={e=>setInviteRole(e.target.value)} disabled={accountPending}>
+                    <option value="therapist">{lang==="he"?"מטפל":"Therapist"}</option>
+                    {role==="admin"&&<option value="admin">{lang==="he"?"מנהל קליני":"Clinical administrator"}</option>}
+                    {role==="admin"&&<option value="system_admin">{lang==="he"?"מנהל תפעולי":"System administrator"}</option>}
+                  </select>
+                </label>
+                <p className="users-hint users-field-full">{lang==="he"?"המשתמש יבחר סיסמה בעצמו. אין גישה קלינית לפני הפעלת החשבון.":"The user chooses their own password. No clinical access before account activation."}</p>
+                {errors.invite&&<p role="alert" className="users-error">{errors.invite}</p>}
+              </div>
+              <div className="users-modal-footer">
+                <button type="button" className="patients-toolbar-button" onClick={closeModal} disabled={accountPending}>{t("cancel")}</button>
+                <button type="submit" className="patients-add-button" disabled={accountPending}>{lang==="he"?"שליחת הזמנה":"Send invitation"}</button>
+              </div>
+            </form> : <form className="users-modal-body" onSubmit={onSubmit}>
               <div className="users-form-grid">
                 <label className="users-field">
                   <span className="users-label">{t('labelFullName')}</span>
@@ -1022,7 +1098,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                   {t('save')}
                 </button>
               </div>
-            </form>
+            </form>}
           </div>
         </div>
       ) : null}

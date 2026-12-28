@@ -3,11 +3,12 @@
 import { PilotAdminError } from "./pilotAccountAdmin.js";
 
 export const DEACTIVATE_PATH="/api/pilot/accounts/deactivate";
+export const INVITE_PATH="/api/pilot/accounts/invite";
 const MAX_BYTES=2048;
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES=new Set(["therapist","admin","system_admin"]);
 const STATUS={INVALID_REQUEST:400,AUTH_REQUIRED:401,FORBIDDEN:403,REAUTH_REQUIRED:403,
-  OUTCOME_UNKNOWN:409,AUTH_UNAVAILABLE:503,DATABASE_UNAVAILABLE:503,DISABLED:503};
+  OUTCOME_UNKNOWN:409,INVITATION_RECONCILIATION_REQUIRED:409,AUTH_UNAVAILABLE:503,DATABASE_UNAVAILABLE:503,DISABLED:503};
 const reply=(status,body)=>new Response(JSON.stringify(body),{status,headers:{
   "Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store",
   "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer",
@@ -33,26 +34,34 @@ async function readLimited(request){
   finally{reader.releaseLock();}
 }
 
-export function createPilotAccountHttp({enabled=false,allowedOrigin,service}={}){
+export function createPilotAccountHttp({enabled=false,enableInvites=false,allowedOrigin,service}={}){
   if(enabled!==true)return async()=>reply(503,{error:"DISABLED"});
   if(typeof allowedOrigin!=="string"||!/^https:\/\/[a-z0-9.-]+(?::[0-9]+)?$/i.test(allowedOrigin)||
-    typeof service?.execute!=="function")throw new PilotAdminError("INVALID_CONFIGURATION");
+    typeof service?.execute!=="function"||(enableInvites===true&&typeof service?.sendInvitation!=="function"))throw new PilotAdminError("INVALID_CONFIGURATION");
   return async request=>{
     try{
       const url=new URL(request.url);
-      if(url.origin!==allowedOrigin||url.pathname!==DEACTIVATE_PATH||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
+      if(url.origin!==allowedOrigin||![DEACTIVATE_PATH,INVITE_PATH].includes(url.pathname)||url.search||url.hash)return reply(404,{error:"NOT_FOUND"});
+      const inviting=url.pathname===INVITE_PATH;
+      if(inviting&&enableInvites!==true)return reply(503,{error:"DISABLED"});
       if(request.method!=="POST")return reply(405,{error:"METHOD_NOT_ALLOWED"});
       if(request.headers.get("origin")!==allowedOrigin)return reply(403,{error:"FORBIDDEN"});
       if(!/^application\/json(?:\s*;\s*charset=utf-8)?$/i.test(request.headers.get("content-type")||""))return reply(415,{error:"INVALID_REQUEST"});
       const authorization=request.headers.get("authorization");
       if(typeof authorization!=="string"||!/^Bearer [A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(authorization)||authorization.length>16400)return reply(401,{error:"AUTH_REQUIRED"});
       const input=await readLimited(request);
-      if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==3||
-        !["requestId","targetId","expectedRole"].every(k=>Object.hasOwn(input,k))||
-        typeof input.requestId!=="string"||!UUID.test(input.requestId)||typeof input.targetId!=="string"||
-        !/^\d{9}$/.test(input.targetId)||!ROLES.has(input.expectedRole))return reply(400,{error:"INVALID_REQUEST"});
-      const result=await service.execute({origin:allowedOrigin,authorization,body:{operation:"deactivate",...input}});
-      if(!["deactivated","already_applied"].includes(result?.state))return reply(503,{error:"OUTCOME_UNKNOWN"});
+      const keys=inviting?["requestId","targetId","requestedRole","email","displayName"]:["requestId","targetId","expectedRole"];
+      if(!input||typeof input!=="object"||Array.isArray(input)||Object.keys(input).length!==keys.length||
+        !keys.every(k=>Object.hasOwn(input,k))||typeof input.requestId!=="string"||!UUID.test(input.requestId)||
+        typeof input.targetId!=="string"||!/^\d{9}$/.test(input.targetId)||!ROLES.has(input[inviting?"requestedRole":"expectedRole"]))return reply(400,{error:"INVALID_REQUEST"});
+      if(inviting&&(typeof input.email!=="string"||input.email.length>254||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email)||typeof input.displayName!=="string"||
+        input.displayName.trim().length<1||input.displayName.trim().length>120))return reply(400,{error:"INVALID_REQUEST"});
+      const result=inviting
+        ?await service.sendInvitation({origin:allowedOrigin,authorization,body:input})
+        :await service.execute({origin:allowedOrigin,authorization,body:{operation:"deactivate",...input}});
+      const states=inviting?["linked_inactive","reconciliation_required"]:["deactivated","already_applied"];
+      if(!states.includes(result?.state))return reply(503,{error:"OUTCOME_UNKNOWN"});
       return reply(200,{state:result.state});
     }catch(error){
       // Only reviewed codes; never forward upstream responses, stack traces or IDs.

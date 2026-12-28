@@ -50,7 +50,7 @@ beforeEach(async () => {
   auth = await import("../lib/pilotSession");
   App = (await import("../App")).default;
 });
-afterEach(() => { cleanup(); auth?.clearPilotIdentity(); localStorage.clear(); rows[1].active=true; vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
+afterEach(() => { cleanup(); auth?.clearPilotIdentity(); localStorage.clear(); rows[1].active=true; rows.splice(3); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 function LocationProbe() {
   const location = useLocation();
@@ -174,5 +174,56 @@ describe("opt-in secure account deactivation",()=>{
     expect(await screen.findByText(/יש להתחבר מחדש לפני שינוי הרשאות/)).toBeInTheDocument();
     expect(screen.queryByText("החשבון הושבת. תיקי המטופלים נשמרו.")).not.toBeInTheDocument();
     expect(f.usePatients).not.toHaveBeenCalled();
+  });
+});
+
+describe("opt-in secure invitation directory",()=>{
+  const open=async()=>{
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");vi.stubEnv("VITE_PILOT_INVITES_ENABLED","true");
+    vi.spyOn(window,"confirm").mockReturnValue(true);
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    const invite=await screen.findByRole("button",{name:"Invite user"});
+    await waitFor(()=>expect(invite).toBeEnabled());
+    fireEvent.click(invite);
+    const dialog=await screen.findByRole("dialog");
+    expect(dialog.querySelector('input[type="password"]')).toBeNull();
+    expect(screen.getByRole("combobox",{name:"Role"}).options).toHaveLength(1);
+    fireEvent.change(screen.getByLabelText("Full name"),{target:{value:"Synthetic Invitee"}});
+    fireEvent.change(screen.getByLabelText("ID number"),{target:{value:"100000090"}});
+    fireEvent.change(screen.getByLabelText("Email"),{target:{value:"synthetic@example.invalid"}});
+  };
+  it("uses existing form, no passwords, verified inactive profile only",async()=>{
+    const fetcher=vi.fn(async()=>{
+      rows.push({national_id:"100000090",full_name:"Synthetic Invitee",role:"therapist",active:false,email:"synthetic@example.invalid"});
+      return new Response(JSON.stringify({state:"linked_inactive"}),{headers:{"Content-Type":"application/json"}});
+    });
+    vi.stubGlobal("fetch",fetcher);await open();
+    fireEvent.click(screen.getByRole("button",{name:"Send invitation"}));
+    expect(await screen.findByText(/Invitation recorded. The account awaits administrator activation/)).toBeInTheDocument();
+    expect(screen.getByText("Synthetic Invitee")).toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body)).toEqual({requestId:expect.any(String),targetId:"100000090",requestedRole:"therapist",email:"synthetic@example.invalid",displayName:"Synthetic Invitee"});
+    expect(f.usePatients).not.toHaveBeenCalled();
+  });
+  it("Hebrew invitation form uses RTL and has no admin-supplied password",async()=>{
+    vi.stubEnv("VITE_PILOT_ACCOUNT_ADMIN_ENABLED","true");vi.stubEnv("VITE_PILOT_INVITES_ENABLED","true");
+    localStorage.setItem("mc_ui_lang","he");
+    render(<MemoryRouter initialEntries={["/users"]}><App/></MemoryRouter>);
+    const invite=await screen.findByRole("button",{name:"הזמנת משתמש"});
+    await waitFor(()=>expect(invite).toBeEnabled());
+    fireEvent.click(invite);
+    const dialog=await screen.findByRole("dialog");
+    expect(dialog.querySelector('input[type="password"]')).toBeNull();
+    expect(screen.getByRole("button",{name:"שליחת הזמנה"})).toBeInTheDocument();
+    expect(document.documentElement.dir).toBe("rtl");
+  });
+  it("uncertain invitation holds changes, displays reference and never adds optimistic user",async()=>{
+    const fetcher=vi.fn().mockResolvedValue(new Response(JSON.stringify({state:"reconciliation_required"}),{headers:{"Content-Type":"application/json"}}));
+    vi.stubGlobal("fetch",fetcher);await open();
+    fireEvent.click(screen.getByRole("button",{name:"Send invitation"}));
+    expect(await screen.findByText(/The outcome is uncertain/)).toBeInTheDocument();
+    expect(screen.getByRole("button",{name:"Invite user"})).toBeDisabled();
+    expect(screen.queryByText("Synthetic Invitee")).not.toBeInTheDocument();
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 });
