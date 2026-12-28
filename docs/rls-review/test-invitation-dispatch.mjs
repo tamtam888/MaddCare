@@ -72,7 +72,7 @@ try {
   await db.exec(await file('fixture.sql'));
   await db.exec("alter table auth.users add column email text, add column created_at timestamptz, add column invited_at timestamptz");
   await db.exec("set medicalcare.review_synthetic='1'");
-  for(const sql of ['proposed-policy.sql','proposed-account-deactivation.sql','proposed-account-changes.sql','proposed-account-transport.sql','proposed-invitation-dispatch.sql'])await db.exec(await file(sql));
+  for(const sql of ['proposed-policy.sql','proposed-account-deactivation.sql','proposed-account-changes.sql','proposed-account-transport.sql','proposed-invitation-dispatch.sql','proposed-invitation-activation-review.sql'])await db.exec(await file(sql));
   for(const n of [1,2,3]){
     await q("insert into auth.users(id,email,raw_app_meta_data,email_confirmed_at,is_anonymous,created_at) values($1,$2,$3,now(),false,now()-interval '1 day')",[uid(n),`user-${n}@example.invalid`,meta(n)]);
     await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(n),uid(n)]);
@@ -174,5 +174,89 @@ try {
       [[request(3),'linked_inactive'],[request(4),'claimed'],[request(5),'provider_recorded'],[request(6),'claimed'],[request(7),'claimed'],[request(8),'linked_inactive'],[request(9),'claimed']]);
     assert.equal(getCalls,updates);
   });
-  console.log(`${count} synthetic invitation-dispatch assertions passed.`);
+  await q("update public.profiles set active=true where national_id=$1",[id(2)]);
+  const review=createPilotAccountAdmin({...serviceConfig,enableActivationReview:true});
+  const target=uid(20), targetRequest=request(3), targetId=id(12);
+  const reviewBody={requestId:targetRequest,targetId,requestedRole:'therapist'};
+  const inspect=(authorization=s,b=reviewBody,svc=review)=>svc.inspectInvitationActivation({origin,authorization,body:b});
+  const proof=(authorization,svc=review)=>svc.recordInvitationPasswordProof({origin,authorization});
+  const pendingMeta={medicalcare_therapist_id:targetId,medicalcare_role:'therapist',medicalcare_active:false,medicalcare_request_id:targetRequest};
+  function pendingToken({metadata=pendingMeta,method='password',timestamp=t-10,session=sid(20),providerMeta=pendingMeta}={}){
+    const claims={iss:issuer,aud:'authenticated',role:'authenticated',is_anonymous:false,sub:target,session_id:session,exp:t+900,iat:t,amr:[{method,timestamp}],app_metadata:metadata};
+    const token='Bearer '+enc({alg:'HS256'})+'.'+enc(claims)+'.synthetic';
+    allowed.set(token,{id:target,is_anonymous:false,email_confirmed_at:'2026-01-01',app_metadata:providerMeta});
+    return token;
+  }
+  await test('activation review disabled by default',async()=>{
+    await code(()=>inspect(s,reviewBody,service),'DISABLED');
+    await code(()=>proof(pendingToken(),service),'DISABLED');
+  });
+  await test('only original authorized admin may inspect; target role and ID bound',async()=>{
+    await code(()=>inspect(a),'FORBIDDEN');
+    await code(()=>inspect(m),'FORBIDDEN');
+    await code(()=>inspect(s,{...reviewBody,targetId:id(99)}),'FORBIDDEN');
+    await code(()=>inspect(s,{...reviewBody,requestedRole:'admin'}),'FORBIDDEN');
+    await code(()=>inspect(s,{...reviewBody,targetUid:target}),'INVALID_REQUEST');
+    await code(()=>inspect(s,{requestId:request(8),targetId:id(17),requestedRole:'admin'}),'FORBIDDEN');
+  });
+  await test('unconfirmed linked invitation stays inactive',async()=>{
+    assert.deepEqual(await inspect(),{state:'awaiting_confirmation'});
+    await code(()=>proof(pendingToken()),'FORBIDDEN');
+  });
+  await q("update auth.users set email_confirmed_at=now()-interval '1 minute' where id=$1",[target]);
+  await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(20),target]);
+  await test('confirmation alone is not proof of password login',async()=>{
+    assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
+    await code(()=>proof(pendingToken({method:'otp'})),'REAUTH_REQUIRED');
+    await code(()=>proof(pendingToken({timestamp:t-700})),'REAUTH_REQUIRED');
+    await code(()=>proof(pendingToken({timestamp:t-90})),'FORBIDDEN');
+    await code(()=>proof(pendingToken({session:sid(99)})),'FORBIDDEN');
+    await code(()=>proof(pendingToken({metadata:{...pendingMeta,medicalcare_request_id:request(99)}})),'FORBIDDEN');
+    await code(()=>proof(m),'FORBIDDEN');
+  });
+  await q("insert into public.mc_patients(id_number,therapist_id,data) values('888888888',$1,'{}')",[id(3)]);
+  await test('verified fresh password login records proof but grants no clinical access',async()=>{
+    assert.deepEqual(await proof(pendingToken()),{state:'password_proof_recorded'});
+    assert.deepEqual(await inspect(),{state:'awaiting_session_revocation'});
+    const [p]=await rows('select active,role from public.profiles where auth_user_id=$1',[target]);
+    assert.deepEqual(p,{active:false,role:'therapist'});
+    assert.equal((await user(target)).app_metadata.medicalcare_active,false);
+    await q("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:target,session_id:sid(20),app_metadata:pendingMeta})]);
+    await db.exec('set role authenticated');
+    assert.deepEqual(await rows('select * from public.mc_patients'),[]);
+    await assert.rejects(q('select medicalcare_private.record_invitation_password_proof()'),e=>e.code==='42501');
+    await assert.rejects(q('select * from medicalcare_private.invitation_password_proof'),e=>e.code==='42501');
+    await assert.rejects(q('select medicalcare_private.inspect_invitation_activation($1,$2,$3)',[targetRequest,targetId,'therapist']),e=>e.code==='42501');
+    await db.exec('reset role');await q("select set_config('request.jwt.claims','',false)");
+  });
+  await test('all sessions must be absent; ready is observation only',async()=>{
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(21),target]);
+    await q('delete from auth.sessions where id=$1',[sid(20)]);
+    assert.deepEqual(await inspect(),{state:'awaiting_session_revocation'});
+    await q('delete from auth.sessions where user_id=$1',[target]);
+    assert.deepEqual(await inspect(),{state:'ready_for_review'});
+    assert.equal((await rows('select active from public.profiles where auth_user_id=$1',[target]))[0].active,false);
+    assert.equal((await user(target)).app_metadata.medicalcare_active,false);
+    await code(()=>proof(pendingToken()),'FORBIDDEN');
+  });
+  await test('new session after readiness returns to waiting; no authorization granted',async()=>{
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[sid(22),target]);
+    assert.deepEqual(await inspect(),{state:'awaiting_session_revocation'});
+    await q('delete from auth.sessions where user_id=$1',[target]);
+  });
+  await test('stale proof requires a new verified login',async()=>{
+    await q("update medicalcare_private.invitation_password_proof set verified_at=now()-interval '2 days' where request_id=$1",[targetRequest]);
+    assert.deepEqual(await inspect(),{state:'awaiting_password_proof'});
+  });
+  await test('unexpected clinical references, metadata and actor revocation block readiness',async()=>{
+    await q("insert into public.mc_patients(id_number,therapist_id,data) values('999999999',$1,'{}')",[targetId]);
+    await code(()=>inspect(),'FORBIDDEN');
+    await q("delete from public.mc_patients where id_number='999999999'");
+    await q("update auth.users set raw_app_meta_data=$1 where id=$2",[{...pendingMeta,medicalcare_role:"admin"},target]);
+    await code(()=>inspect(),'FORBIDDEN');
+    await q('update auth.users set raw_app_meta_data=$1 where id=$2',[pendingMeta,target]);
+    await q('update public.profiles set active=false where national_id=$1',[id(2)]);
+    await code(()=>inspect(),'FORBIDDEN');
+  });
+  console.log(`${count} synthetic invitation-dispatch and activation-readiness assertions passed.`);
 } finally {await db.close();}

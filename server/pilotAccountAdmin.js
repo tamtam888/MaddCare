@@ -42,9 +42,16 @@ function currentMetadata(value) {
       value.medicalcare_active !== true) return null;
   return { medicalcare_role: value.medicalcare_role, medicalcare_therapist_id: value.medicalcare_therapist_id, medicalcare_active: true };
 }
+function pendingMetadata(value) {
+  if (!value || !validRole(value.medicalcare_role) || !validId(value.medicalcare_therapist_id) ||
+      value.medicalcare_active !== false || !validUuid(value.medicalcare_request_id)) return null;
+  return { medicalcare_role:value.medicalcare_role, medicalcare_therapist_id:value.medicalcare_therapist_id,
+    medicalcare_active:false, medicalcare_request_id:value.medicalcare_request_id };
+}
 function sameMetadata(a,b) {
   return a && b && a.medicalcare_role === b.medicalcare_role &&
-    a.medicalcare_therapist_id === b.medicalcare_therapist_id;
+    a.medicalcare_therapist_id === b.medicalcare_therapist_id &&
+    a.medicalcare_request_id === b.medicalcare_request_id;
 }
 function decodeClaims(token) {
   require(typeof token === "string" && token.length <= 16384 &&
@@ -57,7 +64,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, inviteProvider, enableInvites = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, enableActivationReview = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -77,7 +84,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
   if (enableInvites) require(inviteProvider?.projectRef === projectRef &&
     typeof inviteProvider.invite === "function" && typeof inviteProvider.markInactive === "function","INVALID_CONFIGURATION");
 
-  async function verify(authorization) {
+  async function verify(authorization, pending = false) {
     require(typeof authorization === "string" && authorization.startsWith("Bearer "), "AUTH_REQUIRED");
     const token = authorization.slice(7);
     const claims = decodeClaims(token);
@@ -102,13 +109,17 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       if (response.ok) user = await response.json();
     } catch { throw new PilotAdminError("AUTH_UNAVAILABLE"); }
     if (!response.ok) throw new PilotAdminError(response.status === 401 || response.status === 403 ? "AUTH_REQUIRED" : "AUTH_UNAVAILABLE");
-    const trusted = currentMetadata(user?.app_metadata);
+    const extract = pending ? pendingMetadata : currentMetadata;
+    const trusted = extract(user?.app_metadata);
     require(user?.id === claims.sub && user.is_anonymous === false && user.email_confirmed_at &&
-      sameMetadata(trusted,currentMetadata(claims.app_metadata)), "FORBIDDEN");
+      sameMetadata(trusted,extract(claims.app_metadata)), "FORBIDDEN");
+    const passwordAt = pending && Array.isArray(claims.amr) ? claims.amr.filter(entry => entry?.method === "password" &&
+      Number.isSafeInteger(entry.timestamp) && entry.timestamp <= now() && entry.timestamp >= now()-FRESH_SECONDS) : null;
+    if (pending) require(Array.isArray(claims.amr) && passwordAt?.length,"REAUTH_REQUIRED");
     require(recent(claims,now()),"REAUTH_REQUIRED");
     // Pass only the claims required by medicalcare_private.actor(), not the
     // JWT itself, email, password, user_metadata or arbitrary app metadata.
-    return { claims: { sub: claims.sub, session_id: claims.session_id, app_metadata: trusted },
+    return { claims: { sub: claims.sub, session_id: claims.session_id, app_metadata: trusted, ...(pending ? {password_verified_at:Math.max(...passwordAt.map(entry=>entry.timestamp))} : {}) },
       expires: claims.exp, amr: claims.amr };
   }
 
@@ -236,5 +247,30 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       });
     } catch { throw new PilotAdminError("INVITATION_RECONCILIATION_REQUIRED"); }
   }
-  return Object.freeze({execute,sendInvitation});
+  // The pending account authenticates itself with a fresh password login.
+  // No password, raw JWT, caller-supplied ID or activation mutation is accepted.
+  async function recordInvitationPasswordProof({origin,authorization}={}) {
+    require(enableActivationReview === true,"DISABLED");
+    require(origin === allowedOrigin,"FORBIDDEN");
+    const identity=await verify(authorization,true);
+    return transaction(identity,async client=>{
+      const result=await client.query("select medicalcare_private.record_invitation_password_proof() as state");
+      require(result.rows?.[0]?.state==="password_proof_recorded","INVALID_DATABASE_RESPONSE");
+      return "password_proof_recorded";
+    });
+  }
+  async function inspectInvitationActivation({origin,authorization,body}={}) {
+    require(enableActivationReview === true,"DISABLED");
+    require(body && typeof body==="object" && !Array.isArray(body) && Object.keys(body).length===3 &&
+      ["requestId","targetId","requestedRole"].every(key=>Object.hasOwn(body,key)) && validUuid(body.requestId) && validId(body.targetId) && validRole(body.requestedRole),"INVALID_REQUEST");
+    const identity=await authorize(origin,authorization,{operation:"reserve_invitation",targetId:body.targetId,requestedRole:body.requestedRole});
+    return transaction(identity,async client=>{
+      const result=await client.query("select medicalcare_private.inspect_invitation_activation($1,$2,$3) as state",
+        [body.requestId,body.targetId,body.requestedRole]);
+      const state=result.rows?.[0]?.state;
+      require(["awaiting_confirmation","awaiting_password_proof","awaiting_session_revocation","ready_for_review"].includes(state),"INVALID_DATABASE_RESPONSE");
+      return state;
+    });
+  }
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,inspectInvitationActivation});
 }
