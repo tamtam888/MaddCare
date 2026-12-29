@@ -40,6 +40,7 @@ export function createVisitDraftDeviceStore(scope, isCurrent, storage = browserS
   };
   return {
     async save(snapshot, passphrase, expectedRevision = null) {
+      if (snapshot.audioId && !snapshot.audioBlob) throw new Error("Draft audio unavailable");
       const id = await key();
       const envelope = await encryptVisitDraft(scope, snapshot, passphrase);
       assertCurrent();

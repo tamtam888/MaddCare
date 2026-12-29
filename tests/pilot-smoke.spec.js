@@ -581,3 +581,95 @@ test("encrypted treatment checkpoint survives reload and is removed after saving
   await expect(page.getByText("No encrypted draft found for this patient on this device.", { exact: true })).toBeVisible();
   await expect(source).toHaveValue("");
 });
+
+test("encrypted treatment checkpoint recovers recording bytes after the original local copy is removed", async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem("fixture-audio-checkpoint-seeded")) {
+      sessionStorage.setItem("fixture-audio-checkpoint-seeded", "1");
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", "en");
+      localStorage.setItem("patients", JSON.stringify([
+        { id: "fixture-audio-patient", idNumber: "synthetic-audio-patient", firstName: "Synthetic", lastName: "Audio", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      ]));
+    }
+    // A synthetic silent WAV, no actual microphone or personal recording.
+    const bytes = new Uint8Array(2048);
+    const view = new DataView(bytes.buffer);
+    const ascii = (offset, text) => [...text].forEach((c, i) => { bytes[offset + i] = c.charCodeAt(0); });
+    ascii(0, "RIFF"); view.setUint32(4, bytes.length - 8, true); ascii(8, "WAVE"); ascii(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, 8000, true); view.setUint32(28, 16000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    ascii(36, "data"); view.setUint32(40, bytes.length - 44, true);
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: async () => ({ getTracks: () => [{ stop() {} }] }) } });
+    window.MediaRecorder = class {
+      static isTypeSupported() { return false; }
+      constructor(stream) { this.stream = stream; this.mimeType = "audio/wav"; }
+      start() {}
+      stop() {
+        this.ondataavailable?.({ data: new Blob([bytes], { type: "audio/wav" }) });
+        this.onstop?.();
+      }
+    };
+  });
+  const password = "synthetic-audio-password-123";
+  await page.goto(baseURL + "/treatment?patientId=synthetic-audio-patient");
+  await page.getByRole("button", { name: "Start audio recording", exact: true }).click();
+  await page.getByRole("button", { name: "Stop audio recording", exact: true }).click();
+  await expect(page.getByText("Recording saved on this device.", { exact: true })).toBeVisible();
+  await page.getByText("Encrypted draft on this device", { exact: true }).click();
+  await page.getByLabel("Draft password (at least 16 characters)").fill(password);
+  await page.getByRole("button", { name: "Save encrypted draft", exact: true }).click();
+  await expect(page.getByText("Encrypted draft saved on this device. This is not a saved visit.", { exact: true })).toBeVisible();
+
+  const original = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("medicalcare-db", 1);
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    const records = await new Promise((resolve, reject) => {
+      const tx = db.transaction("audio", "readonly");
+      const req = tx.objectStore("audio").getAll();
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    if (records.length !== 1 || records[0].patientKey !== "synthetic-audio-patient") throw new Error("Unexpected fixture media");
+    const data = Array.from(new Uint8Array(await records[0].blob.arrayBuffer()));
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction("audio", "readwrite");
+      tx.objectStore("audio").clear(); // Isolated browser contains only the verified synthetic recording.
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    });
+    db.close();
+    return data;
+  });
+  page.once("dialog", dialog => dialog.accept());
+  await page.reload();
+  await page.getByText("Encrypted draft on this device", { exact: true }).click();
+  await page.getByLabel("Draft password (at least 16 characters)").fill(password);
+  await page.getByRole("button", { name: "Restore encrypted draft", exact: true }).click();
+  await expect(page.getByText("Encrypted draft restored. Review before saving the visit.", { exact: true })).toBeVisible();
+  await expect(page.locator("audio")).toHaveAttribute("src", /^blob:/);
+  const restored = await page.evaluate(async () => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open("medicalcare-db", 1);
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    const result = await new Promise((resolve, reject) => {
+      const tx = db.transaction("audio", "readonly");
+      const req = tx.objectStore("audio").getAll();
+      req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    });
+    db.close();
+    if (result.length !== 1 || result[0].patientKey !== "synthetic-audio-patient") throw new Error("Unexpected recovered media");
+    return Array.from(new Uint8Array(await result[0].blob.arrayBuffer()));
+  });
+  expect(restored).toEqual(original);
+  await page.getByRole("button", { name: "Save visit note", exact: true }).click();
+  await expect(page).toHaveURL(/\/patients\/synthetic-audio-patient$/);
+  await expect.poll(async () => {
+    const result = await readSavedPatientState(page);
+    return result.patients?.find(p => p.idNumber === "synthetic-audio-patient")?.history?.map(h => Boolean(h.audioData));
+  }).toEqual([true]);
+});

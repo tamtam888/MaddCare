@@ -59,11 +59,38 @@ describe("encrypted visit draft recovery", () => {
     await expect(encryptVisitDraft(scope, { source: "", audioId: null, entryId: "fixture", reviewDraft: null }, password)).rejects.toThrow();
     await expect(encryptVisitDraft(scope, draft, "short")).rejects.toThrow();
     await expect(decryptVisitDraft(scope, { ciphertext: "x", salt: "x", iv: "x" }, password)).rejects.toThrow();
-    await expect(decryptVisitDraft(scope, { ciphertext: "x".repeat(4_500_001) }, password)).rejects.toThrow();
+    await expect(decryptVisitDraft(scope, { ciphertext: "x".repeat(20_000_001) }, password)).rejects.toThrow();
   });
 
   it("supports an audio-only draft by reference, not by copying media bytes", async () => {
     const snapshot = { source: "", reviewDraft: null, entryId: "synthetic-entry", audioId: "synthetic-audio" };
     expect(await decryptVisitDraft(scope, await encryptVisitDraft(scope, snapshot, password), password)).toEqual(snapshot);
+  });
+});
+
+describe("encrypted audio attachment", () => {
+  const audioBlob = new Blob(["synthetic protected audio"], { type: "audio/webm;codecs=opus" });
+  it("authenticates the text, audio bytes and scope in one envelope", async () => {
+    const envelope = await encryptVisitDraft(scope, { ...draft, audioBlob }, password);
+    expect(JSON.stringify(envelope)).not.toContain("synthetic protected audio");
+    expect(JSON.stringify(envelope)).not.toContain(btoa("synthetic protected audio"));
+    const recovered = await decryptVisitDraft(scope, envelope, password);
+    expect(recovered.audioBlob.type).toBe(audioBlob.type);
+    expect(await recovered.audioBlob.text()).toBe("synthetic protected audio");
+    expect(recovered.reviewDraft.approved).toBe(false);
+    await expect(decryptVisitDraft({ ...scope, patientKey: "other-patient" }, envelope, password)).rejects.toThrow();
+    await expect(decryptVisitDraft(scope, envelope, "different-passphrase")).rejects.toThrow();
+  });
+
+  it("rejects missing audio ID, invalid MIME, empty and oversized recordings", async () => {
+    await expect(encryptVisitDraft(scope, { ...draft, audioId: null, audioBlob }, password)).rejects.toThrow();
+    await expect(encryptVisitDraft(scope, { ...draft, audioBlob: new Blob(["fixture"], { type: "text/html" }) }, password)).rejects.toThrow();
+    await expect(encryptVisitDraft(scope, { ...draft, audioBlob: new Blob([], { type: "audio/webm" }) }, password)).rejects.toThrow();
+    await expect(encryptVisitDraft(scope, { ...draft, audioBlob: new Blob([new Uint8Array(8 * 1024 * 1024 + 1)], { type: "audio/webm" }) }, password)).rejects.toThrow("too large");
+  });
+
+  it("rejects an authenticated version-two envelope without its required audio bytes", async () => {
+    const incomplete = await sealRecoveryPayload("maddcare-encrypted-visit-draft", { version: 2, scope, draft }, password);
+    await expect(decryptVisitDraft(scope, incomplete, password)).rejects.toThrow("Invalid draft audio");
   });
 });

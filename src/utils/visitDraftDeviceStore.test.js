@@ -66,3 +66,18 @@ describe("encrypted device checkpoints", () => {
     expect(db.records.size).toBe(0);
   });
 });
+
+it("requires actual audio for new checkpoints and recovers it after reopening", async () => {
+  const db = memoryStorage();
+  const first = createVisitDraftDeviceStore(scope, () => true, db);
+  const audioDraft = { ...draft, audioId: "fixture-audio" };
+  await expect(first.save(audioDraft, password)).rejects.toThrow("audio unavailable");
+  expect(db.records.size).toBe(0);
+  const audioBlob = new Blob(["synthetic audio checkpoint"], { type: "audio/wav" });
+  const revision = await first.save({ ...audioDraft, audioBlob }, password);
+  const restored = await createVisitDraftDeviceStore(scope, () => true, db).restore(password);
+  expect(restored.revision).toBe(revision);
+  expect(restored.draft.audioId).toBe(audioDraft.audioId);
+  expect(await restored.draft.audioBlob.text()).toBe("synthetic audio checkpoint");
+  expect(JSON.stringify([...db.records])).not.toContain("synthetic audio checkpoint");
+});

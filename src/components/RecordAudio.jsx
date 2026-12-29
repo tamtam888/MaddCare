@@ -6,6 +6,8 @@ import { captureAudioWriter, deleteAudioBlob, loadAudioBlob } from "../utils/aud
 import { useLanguage } from "../i18n/LanguageContext";
 import { safeUuid } from "../utils/patientModel.js";
 import { createVisitDraftDeviceStore } from "../utils/visitDraftDeviceStore.js";
+import { MAX_DRAFT_AUDIO_BYTES } from "../utils/encryptedVisitDraft.js";
+import { recoverVisitAudio } from "../utils/recoverVisitAudio.js";
 import { getCurrentIdentity, patientJournalKey } from "../utils/patientIdentity.js";
 import { currentPilotIdentityEpoch, isPilotLoggedIn } from "../lib/pilotSession.js";
 
@@ -522,7 +524,11 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
           return;
         }
         const expected = checkpointRef.current?.entryId === id ? checkpointRef.current.revision : null;
-        const revision = await store.save({ source: transcription, reviewDraft, audioId, entryId: id }, passphrase, expected);
+        const audioBlob = audioId ? await loadAudioBlob(audioId, patientKey) : null;
+        if (!isCurrent()) return;
+        if (audioId && !audioBlob) { setStatusMessage(t("visitDraftAudioMissing")); return; }
+        if (audioBlob?.size > MAX_DRAFT_AUDIO_BYTES) { setStatusMessage(t("visitCheckpointAudioTooLarge")); return; }
+        const revision = await store.save({ source: transcription, reviewDraft, audioId, entryId: id, audioBlob }, passphrase, expected);
         if (!isCurrent()) return;
         checkpointRef.current = { revision, entryId: id };
         setStatusMessage(t("visitCheckpointSaved"));
@@ -535,10 +541,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
           setStatusMessage(t("visitCheckpointAlreadySaved"));
           return;
         }
-        let blob = null;
-        if (draft.audioId) {
-          try { blob = await loadAudioBlob(draft.audioId, patientKey); } catch { /* Missing or inaccessible audio. */ }
-        }
+        const { blob, audioId: restoredAudioId } = await recoverVisitAudio(draft, patientKey,
+          () => isCurrent() && !hasSavedEntry(draft.entryId));
         if (!isCurrent()) return;
         if (hasSavedEntry(draft.entryId)) {
           setStatusMessage(t("visitCheckpointAlreadySaved"));
@@ -556,7 +560,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
           const url = URL.createObjectURL(blob);
           audioPreviewUrlRef.current = url;
           setAudioURL(url);
-          setAudioId(draft.audioId);
+          setAudioId(restoredAudioId);
         }
         setStatusMessage(t(draft.audioId && !blob ? "visitCheckpointAudioMissing" : "visitCheckpointRestored"));
       } else {

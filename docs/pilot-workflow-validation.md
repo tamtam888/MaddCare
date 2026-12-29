@@ -85,3 +85,17 @@ Deletion is explicit (or after a successful associated save); no retention
 period or real-data rollout is authorized. Verify actual phone/browser closure,
 storage eviction, interrupted writes, logout, cross-device history changes and
 the clinical privacy/retention requirements before real use.
+
+## Encrypted audio checkpoint extension
+New explicit draft checkpoints include the actual local audio bytes (up to
+8 MiB), plus text and account/patient/entry linkage, in one authenticated
+encrypted envelope. The original version-one checkpoints remain readable
+as reference-only archives. An unavailable or oversized recording blocks
+a new checkpoint rather than falsely reporting a complete backup. Normal
+visit saving remains available. Restore reuses an identical patient-scoped
+recording or writes the authenticated copy under a fresh local media ID;
+it never replaces differing existing bytes. A failed or stale media write
+cannot be presented as restored. The original audio store and cloud media
+pipeline are unchanged and are not thereby encrypted at rest. A broader
+audio encryption/key-recovery policy needs separate approval, especially
+for historical recordings, cross-device playback and Medplum integration.
