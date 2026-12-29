@@ -38,8 +38,9 @@ async function deriveKey(passphrase, salt) {
   );
 }
 
-export async function encryptPatientBackup(checkpoint, passphrase) {
-  validateCheckpoint(checkpoint);
+// Shared authenticated-encryption envelope; each caller supplies its own
+// format domain and validates its own payload.
+export async function sealRecoveryPayload(format, payload, passphrase) {
   if (typeof passphrase !== "string" || passphrase.length < 16) {
     throw new Error("Use a backup passphrase of at least 16 characters");
   }
@@ -47,15 +48,15 @@ export async function encryptPatientBackup(checkpoint, passphrase) {
   const iv = globalThis.crypto.getRandomValues(new Uint8Array(12));
   const key = await deriveKey(passphrase, salt);
   const encrypted = await globalThis.crypto.subtle.encrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(FORMAT + ":1") },
-    key, encoder.encode(JSON.stringify(checkpoint))
+    { name: "AES-GCM", iv, additionalData: encoder.encode(format + ":1") },
+    key, encoder.encode(JSON.stringify(payload))
   );
-  return { format: FORMAT, version: 1, iterations: ITERATIONS, salt: toBase64(salt),
+  return { format, version: 1, iterations: ITERATIONS, salt: toBase64(salt),
     iv: toBase64(iv), ciphertext: toBase64(new Uint8Array(encrypted)) };
 }
 
-export async function decryptPatientBackup(envelope, passphrase) {
-  if (envelope?.format !== FORMAT || envelope.version !== 1 || envelope.iterations !== ITERATIONS) {
+export async function openRecoveryPayload(format, envelope, passphrase) {
+  if (envelope?.format !== format || envelope.version !== 1 || envelope.iterations !== ITERATIONS) {
     throw new Error("Unsupported encrypted backup format");
   }
   const salt = fromBase64(envelope.salt);
@@ -63,10 +64,19 @@ export async function decryptPatientBackup(envelope, passphrase) {
   if (salt.length !== 16 || iv.length !== 12) throw new Error("Invalid backup parameters");
   const key = await deriveKey(passphrase, salt);
   const plaintext = await globalThis.crypto.subtle.decrypt(
-    { name: "AES-GCM", iv, additionalData: encoder.encode(FORMAT + ":1") },
+    { name: "AES-GCM", iv, additionalData: encoder.encode(format + ":1") },
     key, fromBase64(envelope.ciphertext)
   );
-  const checkpoint = JSON.parse(decoder.decode(plaintext));
+  return JSON.parse(decoder.decode(plaintext));
+}
+
+export async function encryptPatientBackup(checkpoint, passphrase) {
+  validateCheckpoint(checkpoint);
+  return sealRecoveryPayload(FORMAT, checkpoint, passphrase);
+}
+
+export async function decryptPatientBackup(envelope, passphrase) {
+  const checkpoint = await openRecoveryPayload(FORMAT, envelope, passphrase);
   validateCheckpoint(checkpoint);
   return checkpoint;
 }

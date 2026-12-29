@@ -53,3 +53,18 @@ run the full check for the changed commit, and record the result with the
 commit/run reference. Do not rerun a completed CI job just to inflate evidence.
 A green CI does not waive manual/staging release gates or authorize a merge,
 deployment, live database change or use of real clinical records.
+
+## Encrypted draft recovery foundation (2026-12-29)
+The existing backup encryption now exposes a shared authenticated envelope
+implementation (AES-GCM-256, PBKDF2-SHA-256 with 600,000 iterations, fresh salt
+and IV). The separate visit-draft codec validates its distinct format,
+account/patient scope and draft fields, preserves its stable entry ID, and
+always resets review approval. The envelope exposes no patient or account
+identifier in cleartext. Audio is only an identifier, not encrypted media bytes.
+
+This is a codec and regression-test step, not an enabled persistence feature.
+Before connecting it to the editor, specify opt-in encrypted device storage,
+password re-entry, retention and deletion; check the actual verified session
+and patient access before and after async work, guard against stale editor
+writes, and prevent restoring already-saved entries or overriding live edits.
+Verify physical-device close/reopen and storage failure using synthetic data.
