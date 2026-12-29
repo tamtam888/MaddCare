@@ -324,9 +324,12 @@ function PatientDetailsSession({
 
       {patientSyncStatus !== 'idle' && (
         <p
-          role={patientSyncStatus === 'error' ? 'alert' : 'status'}
+          role={['error', 'local-error'].includes(patientSyncStatus) ? 'alert' : 'status'}
           className={`pd-sync-status pd-sync-status--${patientSyncStatus}`}
         >
+          {patientSyncStatus === 'saving' && t('syncLocalSaving')}
+          {patientSyncStatus === 'offline' && t('syncOffline')}
+          {patientSyncStatus === 'local-error' && t('syncLocalFailed')}
           {patientSyncStatus === 'pending' && t('syncPending')}
           {patientSyncStatus === 'ok' && t('syncSaved')}
           {patientSyncStatus === 'error' && t('syncFailed')}

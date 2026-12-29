@@ -519,9 +519,12 @@ export const translations = {
     revokeConsentConfirm: 'Are you sure you want to revoke video consent for this patient?',
     dateNotRecorded: 'Date not recorded',
     // Sync status
-    syncPending: 'Syncing…',
-    syncSaved: 'Saved',
-    syncFailed: 'Sync failed - changes saved on this device.',
+    syncPending: 'Waiting for cloud sync…',
+    syncLocalSaving: 'Saving on this device…',
+    syncOffline: 'Offline - waiting for cloud sync.',
+    syncLocalFailed: 'Local save not confirmed. Keep the app open and retry saving.',
+    syncSaved: 'Saved to cloud',
+    syncFailed: 'Cloud sync failed or needs review. Check local saving before closing.',
   },
 
   he: {
@@ -1039,9 +1042,12 @@ export const translations = {
     revokeConsentConfirm: 'האם לבטל את הסכמת הוידאו עבור מטופל זה?',
     dateNotRecorded: 'תאריך לא תועד',
     // Sync status
-    syncPending: 'מסנכרן...',
-    syncSaved: 'נשמר',
-    syncFailed: 'סנכרון נכשל - השינויים נשמרו במכשיר זה.',
+    syncPending: 'ממתינים לסנכרון לענן...',
+    syncLocalSaving: 'שומר במכשיר...',
+    syncOffline: 'אין חיבור לאינטרנט - ממתינים לסנכרון לענן.',
+    syncLocalFailed: 'השמירה במכשיר לא אומתה. יש להשאיר את האפליקציה פתוחה ולנסות לשמור שוב.',
+    syncSaved: 'נשמר בענן',
+    syncFailed: 'הסנכרון לענן נכשל או דורש בדיקה. יש לוודא שמירה מקומית לפני סגירה.',
   },
 };
 

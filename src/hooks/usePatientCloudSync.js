@@ -41,7 +41,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
           throw new Error("Cloud write could not be prepared safely");
         }
         await upsertPatientBatch(batch, baselines);
-        await onAcknowledged?.(batch.map(patient => ({
+        const confirmed = await onAcknowledged?.(batch.map(patient => ({
           patient,
           revision: sentRevisions.get(trimId(patient.idNumber)),
         })));
@@ -49,7 +49,9 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
           const next = { ...prev };
           for (const p of batch) {
             const id = trimId(p.idNumber);
-            if (!deleting.current.has(id) && !cloudQueueRef.current.has(id)) next[id] = "ok";
+            if (!deleting.current.has(id) && !cloudQueueRef.current.has(id) &&
+                (!(confirmed instanceof Set) || confirmed.has(id)) &&
+                next[id] !== "saving" && next[id] !== "local-error") next[id] = "ok";
           }
           return next;
         });
@@ -72,7 +74,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
           const next = { ...prev };
           for (const p of batch) {
             const id = trimId(p.idNumber);
-            if (!deleting.current.has(id)) next[id] = "error";
+            if (!deleting.current.has(id) && next[id] !== "saving" && next[id] !== "local-error") next[id] = "error";
           }
           return next;
         });

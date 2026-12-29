@@ -54,6 +54,7 @@ export function usePatients() {
     setEditingPatient,
   } = usePatientState();
   const [cloudSyncStatus, setCloudSyncStatus] = useState({});
+  const [isOnline, setIsOnline] = useState(() => typeof navigator === "undefined" || navigator.onLine);
   const [localStorageStatus, setLocalStorageStatus] = useState("loading");
   const [cloudAccessReady, setCloudAccessReady] = useState(syntheticAuth);
   const [dailyBackupStatus, setDailyBackupStatus] = useState("idle");
@@ -172,13 +173,15 @@ export function usePatients() {
   }, [identity, journalKey, cacheKey, backupScope, refreshDailyBackup, backupSnapshot]);
 
   const acknowledge = useCallback(async (sent) => {
-    if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
+    const confirmed = new Set();
+    if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return confirmed;
     let changed = false;
     for (const { patient, revision } of sent) {
       const id = trimId(patient.idNumber);
       const entry = pendingRef.current.get(id);
       if (!entry || !revision) continue;
       if (entry.revision === revision) {
+        confirmed.add(id);
         pendingRef.current.delete(id);
       } else {
         // An older request completed while a newer edit was waiting.
@@ -187,6 +190,10 @@ export function usePatients() {
       changed = true;
     }
     if (changed) await persistPatients(getPatients());
+    // Recheck after the asynchronous journal commit: a newer local edit may
+    // have appeared while acknowledging this server response.
+    if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey) return new Set();
+    return new Set([...confirmed].filter(id => !pendingRef.current.has(id)));
   }, [getPatients, journalKey, persistPatients]);
 
   const prepareCloudBatch = useCallback(async (baselines) => {
@@ -217,12 +224,14 @@ export function usePatients() {
         const id = trimId(entry.patient.idNumber);
         if (pendingRef.current.get(id)?.revision !== entry.revision) continue;
         if (!success) {
-          setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
+          setCloudSyncStatus(prev => ({ ...prev, [id]: "local-error" }));
         } else if (entry.recoveryOnly || conflictedIds.current.has(id)) {
           // A further local edit must not bypass a known conflict.
           setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
         } else if (isSupabaseConfigured && onlineRef.current && identity.therapistId && identity.therapistId !== "local-therapist") {
           enqueueCloudUpsert(entry.patient, entry.revision);
+        } else {
+          setCloudSyncStatus(prev => ({ ...prev, [id]: "pending" }));
         }
       }
     });
@@ -434,11 +443,13 @@ export function usePatients() {
 
     loadLocal().then(() => { if (!cancelled) loadFromCloudAndMerge(); });
     const onOnline = () => {
+      setIsOnline(true);
       connectionGeneration++;
       needsReconciliation = true;
       loadFromCloudAndMerge();
     };
     const onOffline = () => {
+      setIsOnline(false);
       connectionGeneration++;
       needsReconciliation = true;
       pauseCloudSync();
@@ -505,7 +516,7 @@ export function usePatients() {
       }
       if (entries.length) {
         setCloudSyncStatus(status => ({
-          ...status, ...Object.fromEntries(entries.map(e => [trimId(e.patient.idNumber), "pending"])),
+          ...status, ...Object.fromEntries(entries.map(e => [trimId(e.patient.idNumber), "saving"])),
         }));
       }
       committed = persistPatients(safe);
@@ -1385,8 +1396,10 @@ export function usePatients() {
     return result;
   };
 
-  const cloudSyncStatusFor = (idNumber) =>
-    cloudSyncStatus[String(idNumber || "").trim()] ?? 'idle';
+  const cloudSyncStatusFor = (idNumber) => {
+    const status = cloudSyncStatus[String(idNumber || "").trim()] ?? "idle";
+    return status === "pending" && !isOnline ? "offline" : status;
+  };
 
   return {
     patients,

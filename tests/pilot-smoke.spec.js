@@ -160,6 +160,47 @@ async function readSavedPatientState(page) {
   }));
 }
 
+test("an open mobile patient record saves without network and survives reconnect and reload", async ({ page, context }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem("mc_logged_in", "1");
+    localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+    localStorage.setItem("mc_therapistId", "synthetic-owner");
+    localStorage.setItem("mc_role", "therapist");
+    localStorage.setItem("mc_ui_lang", "en");
+    localStorage.setItem("patients", JSON.stringify([
+      { idNumber: "synthetic-a", firstName: "Synthetic", lastName: "Alpha", phone: "0501111111", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+    ]));
+  });
+  await page.goto(baseURL + "/patients/synthetic-a");
+  const details = page.locator(".pd-card").filter({ has: page.locator(".pd-title", { hasText: /^Patient details$/ }) });
+  await details.locator(".pd-header-btn").click();
+  await context.setOffline(true);
+  try {
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+    await details.getByText("0501111111", { exact: true }).click();
+    await details.locator('input[type="tel"]').fill("0503333333");
+    await details.locator('input[type="tel"]').blur();
+    await expect(page.getByText("Offline - waiting for cloud sync.", { exact: true })).toBeVisible();
+    await expect.poll(async () => {
+      const state = await readSavedPatientState(page);
+      return state.journal?.entries.find(entry => entry.patient.idNumber === "synthetic-a")?.patient.phone;
+    }).toBe("0503333333");
+  } finally {
+    await context.setOffline(false);
+  }
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  // This synthetic build has no cloud credentials. Reconnection cannot
+  // falsely claim that data was uploaded; the durable journal must remain.
+  await expect(page.getByText("Waiting for cloud sync…", { exact: true })).toBeVisible();
+  await page.reload();
+  await details.locator(".pd-header-btn").click();
+  await expect(details.getByText("0503333333", { exact: true })).toBeVisible();
+  const saved = await readSavedPatientState(page);
+  expect(saved.patients).toEqual([expect.objectContaining({ phone: "0503333333" })]);
+  expect(saved.journal.entries).toEqual([expect.objectContaining({ patient: expect.objectContaining({ phone: "0503333333" }) })]);
+});
+
 test("encrypted archive restores missing data and preserves a newer unsynced edit after reopening", async ({ page, context }) => {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));

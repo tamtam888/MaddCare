@@ -390,7 +390,7 @@ describe("local recovery safeguards", () => {
     idbSet.mockRejectedValueOnce(new Error("Synthetic storage quota error"));
     await act(async () => { await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0102" }); });
     await waitFor(() => expect(result.current.localStorageStatus).toBe("error"));
-    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("error");
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("local-error");
     expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0102");
     expect(safeWriteLocalBackup).not.toHaveBeenCalled();
   });
@@ -642,6 +642,43 @@ describe("patient deletion reliability", () => {
 });
 
 describe("reconnect reconciliation gate", () => {
+  it("distinguishes an unconfirmed local save from a durable offline edit", async () => {
+    const { result } = await renderReadyPatients();
+    const save = deferred();
+    idbSet.mockImplementationOnce(() => save.promise);
+    act(() => window.dispatchEvent(new Event("offline")));
+    let operation;
+    act(() => { operation = result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0140" }); });
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("saving");
+    await act(async () => { save.resolve(true); await operation; });
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("offline");
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+  });
+
+  it("does not report an older cloud acknowledgment as saving the newer offline edit", async () => {
+    const { result } = await renderReadyPatients();
+    vi.useFakeTimers();
+    const remote = deferred();
+    upsertPatientBatch.mockImplementationOnce(() => remote.promise);
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0141" });
+      await vi.advanceTimersByTimeAsync(900);
+    });
+    expect(upsertPatientBatch).toHaveBeenCalledTimes(1);
+    act(() => window.dispatchEvent(new Event("offline")));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0142" });
+    });
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("offline");
+    await act(async () => { remote.resolve(); await vi.advanceTimersByTimeAsync(100); });
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe("offline");
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0142");
+    expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([expect.objectContaining({
+      patient: expect.objectContaining({ phone: "555-0142" }),
+      base: expect.objectContaining({ phone: "555-0141" }),
+    })]);
+  });
+
   it("never sends a previously queued edit before checking the newly connected cloud, and retains a conflicting edit", async () => {
     const { result } = await renderReadyPatients();
     vi.useFakeTimers();

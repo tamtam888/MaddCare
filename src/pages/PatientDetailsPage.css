@@ -688,15 +688,21 @@ html[dir="rtl"] .pd-header-btn {
   padding: 0 0.25rem;
 }
 
-.pd-sync-status--pending {
+.pd-sync-status--pending,
+.pd-sync-status--saving {
   color: #6b7280;
+}
+
+.pd-sync-status--offline {
+  color: #92400e;
 }
 
 .pd-sync-status--ok {
   color: #059669;
 }
 
-.pd-sync-status--error {
+.pd-sync-status--error,
+.pd-sync-status--local-error {
   color: #b91c1c;
 }
 
