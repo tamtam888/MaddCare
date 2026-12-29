@@ -413,3 +413,92 @@ test("sign out clears display identity and blocks protected routes", async ({ pa
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.locator("#login_full_name")).toBeVisible();
 });
+
+// Real browser regression for the new session recovery and navigation guards.
+// The built app is synthetic-only and beforeEach blocks all external traffic.
+for (const language of ["en", "he"]) {
+  test(`mobile treatment draft isolation, recovery and offline save (${language})`, async ({ page, context }) => {
+    const he = language === "he";
+    const labels = {
+      startTreatment: he ? "התחל טיפול" : "Start Treatment",
+      startSession: he ? "התחל מפגש" : "Start Session",
+      changePatient: he ? "החלף מטופל" : "Change patient",
+      source: he ? "התמלול המקורי" : "Original transcription",
+      save: he ? "שמירת סיכום ביקור" : "Save visit note",
+      record: he ? "התחלת הקלטה" : "Start audio recording",
+      recovered: he ? "טיוטת הטיפול שוחזרה מהסשן הפתוח. יש לבדוק אותה לפני השמירה." : "Unsaved draft recovered from this open session. Review before saving.",
+    };
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(lang => {
+      if (sessionStorage.getItem("fixture-treatment-seeded")) return;
+      sessionStorage.setItem("fixture-treatment-seeded", "1");
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { id: "fixture-a", idNumber: "synthetic-a", firstName: "Synthetic", lastName: "Alpha", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+        { id: "fixture-b", idNumber: "synthetic-b", firstName: "Synthetic", lastName: "Beta", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      ]));
+    }, language);
+
+    await page.goto(baseURL + "/patients/synthetic-a");
+    await page.getByRole("button", { name: labels.startTreatment, exact: true }).click();
+    await expect(page).toHaveURL(/\/treatment\?patientId=synthetic-a$/);
+    await expect(page.locator("html")).toHaveAttribute("dir", he ? "rtl" : "ltr");
+    const source = page.getByLabel(labels.source, { exact: true });
+    await expect(source).toHaveAttribute("dir", "auto");
+    const recordButton = page.getByRole("button", { name: labels.record, exact: true });
+    await expect(recordButton).toBeVisible();
+    expect((await recordButton.boundingBox()).height).toBeGreaterThanOrEqual(44);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    const alphaNote = he ? "טיוטת דמה אלפא: כאב שמאל 3/10" : "Synthetic Alpha draft: left pain 3/10";
+    const betaNote = he ? "טיוטת דמה בטא" : "Synthetic Beta draft";
+    await source.fill(alphaNote);
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.getByRole("button", { name: labels.changePatient, exact: true }).click();
+    await expect(source).toHaveValue(alphaNote);
+    await expect(page).toHaveURL(/patientId=synthetic-a$/);
+
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", { name: labels.changePatient, exact: true }).click();
+    await page.locator(".treatment-item").filter({ hasText: "Synthetic Beta" })
+      .getByRole("button", { name: labels.startSession, exact: true }).click();
+    await expect(source).toHaveValue("");
+    await source.fill(betaNote);
+    // Browser back is a same-document navigation, so recovery (not a native
+    // beforeunload prompt) protects the draft while this app remains open.
+    await page.goBack();
+    await page.locator(".treatment-item").filter({ hasText: "Synthetic Alpha" })
+      .getByRole("button", { name: labels.startSession, exact: true }).click();
+    await expect(source).toHaveValue(alphaNote);
+    await expect(page.getByText(labels.recovered, { exact: true })).toBeVisible();
+
+    await context.setOffline(true);
+    try {
+      await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
+      await page.getByRole("button", { name: labels.save, exact: true }).click();
+      await expect(page).toHaveURL(/\/patients\/synthetic-a$/);
+      await expect.poll(async () => {
+        const state = await readSavedPatientState(page);
+        const a = state.patients?.find(p => p.idNumber === "synthetic-a");
+        const b = state.patients?.find(p => p.idNumber === "synthetic-b");
+        return { a: a?.history?.map(h => h.summary), b: b?.history?.length };
+      }).toEqual({ a: [alphaNote], b: 0 });
+    } finally {
+      await context.setOffline(false);
+    }
+    // The committed note survives reload and the saved draft is not resurrected.
+    await page.reload();
+    const history = page.locator(".pd-card").filter({ has: page.locator(".patient-history-card") });
+    await history.locator(".pd-header-btn").click();
+    await expect(history.getByText(alphaNote, { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: labels.startTreatment, exact: true }).click();
+    await expect(source).toHaveValue("");
+    expect(errors).toEqual([]);
+  });
+}

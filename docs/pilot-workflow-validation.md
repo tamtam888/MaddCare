@@ -27,3 +27,29 @@ For each run, record elapsed seconds from task start to confirmed saved/finished
 
 ## Release gate
 Unit tests, lint, build and isolated browser smoke tests; manual tests above; no production deployment, DB migration, live clinical data or merge without review. Preserve existing backup/restore behavior.
+
+## Consolidated verification and release gates (2026-12-29)
+
+Keep this as the existing pilot validation checklist, rather than creating
+another application version. The verified candidate before adding the new
+browser regression tests is commit `dfc7d6abefc9e1f9224b3f79b8010f078d190379`;
+GitHub Actions run `52564872443` finished successfully (420 local Vitest
+tests, lint/build and the configured CI workflow). These are review-branch
+results, not evidence that the hosted pilot has been migrated or deployed.
+
+| Area | Evidence on isolated candidate | Still required before real data |
+| --- | --- | --- |
+| Patient ownership / RLS | Synthetic schema and policy tests; application authentication and local-media isolation tests | Owner-approved staging backup, actual PostgREST/RLS tests using separate synthetic Auth identities, legacy grants/RPC review and migration rehearsal. |
+| Local save, cloud sync, deletion | Durable journal, stale revision guards, offline smoke tests and local concurrency tests | Real staging reconnect/reload, concurrent-device edits, access revocation while offline, deletion sync and conflict review. |
+| Backup and restore | Encrypted archive and isolated restore tests; daily/folder backup candidate | Test on actual supported phone/desktop, recover an encrypted archive using the owner-held passphrase; agree retention, device encryption and recovery process. |
+| AI privacy and report fidelity | Mocked outbound review, redaction, approval, no invented default KPI, and patient-scope tests | Authenticated AI proxy, rate limits, speech-provider review, actual synthetic model evaluation in Hebrew/English (clinical review, not only automated checks), retention and privacy review. |
+| Visit workflow and mobile | Existing visit save smoke test; mocked microphone/storage, draft guard and in-memory same-session recovery tests | New 390px Hebrew/English browser regressions in this change: cancellation, separate patient drafts, browser-back recovery, local offline save, reload and empty draft after save. Physical Android/iOS microphone, dictation, permissions, interrupted recording and tablet usability remain manual. |
+| Draft recovery | Session-only, account and patient-scoped RAM cache; approval resets after recovery | Persistent encrypted draft recovery after forced close/crash requires an explicit key/passphrase and retention design; do not silently write plaintext or claim crash recovery. |
+| MaddVideo / Medplum | Existing synthetic handoff and local isolation tests | Coordinated staging end-to-end consent, short-lived handoff, denied access, upload and revocation tests with both applications; no live service assumptions. |
+| Workflow time savings | Measurement scenarios specified above | Run paired synthetic tasks with clinicians, document corrections and median completion time. No measured savings yet. |
+
+For each change: inspect existing branch, verify relevant regression first,
+run the full check for the changed commit, and record the result with the
+commit/run reference. Do not rerun a completed CI job just to inflate evidence.
+A green CI does not waive manual/staging release gates or authorize a merge,
+deployment, live database change or use of real clinical records.
