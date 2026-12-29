@@ -24,7 +24,7 @@ function fixture() {
       size: doc.size, mimeType: doc.type, sha256: digest("synthetic document bytes"), filename: "synthetic-private.pdf", createdAt: "2026-12-01T00:00:00Z" },
   ];
   return { checkpoint, inventory, scope, isCurrent: vi.fn(s => s === scope), authorizePatient: vi.fn(async id => id === patient.idNumber),
-    passphrase, readMedia: vi.fn(async (type, id) => type === "audio" && id === "audio-A" ? audio : type === "document" && id === "doc-A" ? doc : null),
+    passphrase, readMedia: vi.fn(async (type, id, patientKey) => type === "audio" && id === "audio-A" ? audio : type === "document" && id === "doc-A" && patientKey === patient.medplumId ? doc : null),
     listDocuments: vi.fn(async key => key === patient.medplumId ? [inventory[1]] : []),
   };
 }
@@ -34,11 +34,13 @@ describe("encrypted scoped patient and media review archive", () => {
     const f = fixture();
     expect(await collectScopedMediaInventory(f)).toEqual(f.inventory);
     expect(f.listDocuments).toHaveBeenCalledWith(patient.medplumId);
+    expect(f.readMedia).toHaveBeenCalledWith("document", "doc-A", patient.medplumId);
     expect(f.authorizePatient).toHaveBeenCalledWith(patient.idNumber);
   });
   it("round-trips both byte-identical files, metadata, pending edits and checkpoint without visible cleartext", async () => {
     const f = fixture();
     const envelope = await encryptScopedMediaReview(f);
+    expect(f.readMedia).toHaveBeenCalledWith("document", "doc-A", patient.medplumId);
     const text = JSON.stringify(envelope);
     for (const privateValue of ["synthetic-user", "synthetic-patient", "synthetic-private.pdf", "synthetic recording bytes"]) {
       expect(text).not.toContain(privateValue);

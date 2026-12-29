@@ -42,7 +42,7 @@ function kindIcon(kind) {
   return "📎";
 }
 
-function DocPreviewModal({ doc, onClose }) {
+function DocPreviewModal({ doc, patientKey, onClose }) {
   const [url, setUrl] = useState(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const kind = inferDocKind(doc);
@@ -53,7 +53,7 @@ function DocPreviewModal({ doc, onClose }) {
     let cancelled = false;
 
     if (kind === "image" || kind === "pdf") {
-      getDocumentBlob(doc.id).then((blob) => {
+      getDocumentBlob(doc.id, patientKey).then((blob) => {
         if (blob && !cancelled) {
           objectUrl = URL.createObjectURL(blob);
           setUrl(objectUrl);
@@ -65,7 +65,7 @@ function DocPreviewModal({ doc, onClose }) {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [doc.id, kind]);
+  }, [doc.id, kind, patientKey]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -80,7 +80,7 @@ function DocPreviewModal({ doc, onClose }) {
       className="doc-modal-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label={`Preview: ${doc.filename}`}
+      aria-label={`${t("preview")}: ${doc.filename}`}
     >
       <div className="doc-modal-backdrop" onClick={onClose} />
 
@@ -117,7 +117,7 @@ function DocPreviewModal({ doc, onClose }) {
           )}
 
           {(kind === "image" || kind === "pdf") && !url && (
-            <p className="doc-modal-loading">{loadFailed ? t('localMediaOperationFailed') : "Loading…"}</p>
+            <p className="doc-modal-loading">{loadFailed ? t('localMediaOperationFailed') : t("loading")}</p>
           )}
         </div>
       </div>
@@ -181,15 +181,18 @@ function PatientDocumentsContent({ patientKey }) {
   const handleDelete = async (docId) => {
     const ok = window.confirm(t('deleteDocumentConfirm'));
     if (!ok) return;
-    try { await deleteDocument(docId); refresh(); }
+    try {
+      if (!await deleteDocument(docId, patientKey)) { setError(t('localMediaOperationFailed')); return; }
+      refresh();
+    }
     catch { setError(t('localMediaOperationFailed')); }
   };
 
   const handleDownload = async (doc) => {
     let blob;
-    try { blob = await getDocumentBlob(doc.id); }
+    try { blob = await getDocumentBlob(doc.id, patientKey); }
     catch { setError(t('localMediaOperationFailed')); return; }
-    if (!blob) return;
+    if (!blob || !requestRef.current.active) return;
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -261,7 +264,7 @@ function PatientDocumentsContent({ patientKey }) {
                     className="doc-action-btn"
                     onClick={() => handleDownload(doc)}
                   >
-                    Download
+                    {t("download")}
                   </button>
 
                   <button
@@ -269,7 +272,7 @@ function PatientDocumentsContent({ patientKey }) {
                     className="doc-action-btn doc-action-btn-danger"
                     onClick={() => handleDelete(doc.id)}
                   >
-                    Delete
+                    {t("delete")}
                   </button>
                 </div>
               </li>
@@ -282,6 +285,7 @@ function PatientDocumentsContent({ patientKey }) {
         <DocPreviewModal
           key={previewDoc.id}
           doc={previewDoc}
+          patientKey={patientKey}
           onClose={() => setPreviewDoc(null)}
         />
       )}

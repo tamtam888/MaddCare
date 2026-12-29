@@ -72,22 +72,49 @@ test("documents isolate list, blob reads and deletes even for the same patient I
     const docA = await docs.addDocument("same-patient", new File(["synthetic A"], "a.pdf", { type: "application/pdf" }));
     switchTo("B");
     const initialB = await docs.listDocuments("same-patient");
-    const forbidden = await docs.getDocumentBlob(docA.id);
-    await docs.deleteDocument(docA.id);
+    const forbidden = await docs.getDocumentBlob(docA.id, "same-patient");
+    await docs.deleteDocument(docA.id, "same-patient");
     const docB = await docs.addDocument("same-patient", new File(["synthetic B"], "b.pdf", { type: "application/pdf" }));
-    const b = await (await docs.getDocumentBlob(docB.id)).text();
+    const b = await (await docs.getDocumentBlob(docB.id, "same-patient")).text();
     switchTo("A");
-    const pending = docs.getDocumentBlob(docA.id).then(() => false, () => true);
+    const pending = docs.getDocumentBlob(docA.id, "same-patient").then(() => false, () => true);
     switchTo("B");
     const staleBlocked = await pending;
     switchTo("A");
-    const a = await (await docs.getDocumentBlob(docA.id)).text();
+    const a = await (await docs.getDocumentBlob(docA.id, "same-patient")).text();
     const aList = await docs.listDocuments("same-patient");
-    const aCannotReadB = await docs.getDocumentBlob(docB.id);
+    const aCannotReadB = await docs.getDocumentBlob(docB.id, "same-patient");
     return { initialB, forbidden, a, b, aList: aList.map(d => d.filename), staleBlocked, aCannotReadB };
   });
   expect(result).toEqual({ initialB: [], forbidden: null, a: "synthetic A", b: "synthetic B",
     aList: ["a.pdf"], staleBlocked: true, aCannotReadB: null });
+});
+
+test("document patient keys and same-account re-login reject stale reads", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { audio, docs, switchTo } = window.mediaFixture;
+    switchTo("A");
+    const a = await docs.addDocument("patient-a", new File(["A"], "a.pdf", { type:"application/pdf" }));
+    const b = await docs.addDocument("patient-b", new File(["B"], "b.pdf", { type:"application/pdf" }));
+    await audio.saveAudioBlob("a", new Blob(["audio A"]));
+    const wrongRead = await docs.getDocumentBlob(a.id, "patient-b");
+    const wrongDelete = await docs.deleteDocument(a.id, "patient-b");
+    const noKey = await docs.getDocumentBlob(a.id).then(()=>false,()=>true);
+    const writer = audio.captureAudioWriter();
+    const pending = Promise.allSettled([docs.getDocumentBlob(a.id,"patient-a"),audio.loadAudioBlob("a")]);
+    switchTo(null); switchTo("A");
+    const stale = (await pending).map(result => result.status);
+    const current = writer.isCurrent();
+    await writer.save("late", new Blob(["late"]));
+    const original = await (await docs.getDocumentBlob(a.id,"patient-a")).text();
+    const correctDelete = await docs.deleteDocument(a.id,"patient-a");
+    const removed = await docs.getDocumentBlob(a.id,"patient-a");
+    const other = await (await docs.getDocumentBlob(b.id,"patient-b")).text();
+    return {wrongRead,wrongDelete,noKey,stale,current,original,correctDelete,removed,other,
+      late:await (await audio.loadAudioBlob("late")).text()};
+  });
+  expect(result).toEqual({wrongRead:null,wrongDelete:false,noKey:true,stale:["rejected","rejected"],current:false,
+    original:"A",correctDelete:true,removed:null,other:"B",late:"late"});
 });
 
 test("role changes and account reassignment cannot inherit media; forged flags are denied", async ({ page }) => {
@@ -168,7 +195,7 @@ test("encrypted review archive survives page closure and denies offline or switc
       checkpoint: { version: 1, scope: request().scope, current: { day: "2026-12-27",
         patients: [patient], pending: { version: 1, entries: [] } }, previous: null },
       listDocuments: docs.listDocuments,
-      readMedia: (type, id) => type === "audio" ? audio.loadAudioBlob(id) : docs.getDocumentBlob(id),
+      readMedia: (type, id, patientKey) => type === "audio" ? audio.loadAudioBlob(id) : docs.getDocumentBlob(id, patientKey),
     });
   });
   expect(saved).toMatchObject({ verified: true, fileCount: 2 });

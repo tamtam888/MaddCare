@@ -78,3 +78,24 @@ requests blocked. The latter is included in pilot CI after Chromium installation
 Local execution of the browser spec could not start Chromium (missing binary and
 download denied); its results are pending. Before deployment, require successful
 real-browser tests and verify legacy media recovery with synthetic backups.
+
+
+## Document identity and session lifetime follow-up
+
+A document's account namespace alone does not identify its patient. The normal
+document preview, download, deletion and encrypted-review adapter now supply
+the exact existing patient key. The document store checks metadata against the
+requested patient within the same IndexedDB transaction before accessing or
+deleting bytes. Unknown/mismatched keys do not reveal data or remove files.
+No new database version, migration or patient key format is introduced.
+
+Media scope also includes the verified identity epoch for asynchronous
+operations. A logout then re-login to the same account invalidates old reads
+and recording previews, even though the persistent storage key is unchanged.
+An outstanding microphone write may still preserve its bytes in the original
+namespace for review, intentionally without publishing a stale preview.
+Downloads from an unmounted document panel are suppressed.
+These checks are not proof of current cloud patient membership, nor do they
+prevent direct same-origin IndexedDB access or encrypt files. Patient key
+collisions, per-patient audio association, share revocation, legacy media
+recovery and storage encryption require additional review before rollout.

@@ -120,7 +120,7 @@ export async function collectScopedMediaInventory({
   let total = new TextEncoder().encode(JSON.stringify(snapshot)).byteLength;
   async function add(item) {
     requireScope(scope, isCurrent);
-    const blob = await readMedia(item.type, item.id);
+    const blob = await readMedia(item.type, item.id, item.patientKey);
     requireScope(scope, isCurrent);
     check(blob instanceof Blob && blob.size > 0 && (item.size === undefined || item.size === blob.size) &&
       (item.mimeType === undefined || item.mimeType === blob.type), "Media file missing or changed");
@@ -170,7 +170,7 @@ export async function encryptScopedMediaReview({
   const files = [];
   for (const item of manifest) {
     requireScope(scope, isCurrent);
-    const blob = await readMedia(item.type, item.id);
+    const blob = await readMedia(item.type, item.id, item.patientKey);
     requireScope(scope, isCurrent);
     check(blob instanceof Blob && blob.size === item.size && blob.type === item.mimeType, "Media file missing or changed");
     const bytes = new Uint8Array(await blob.arrayBuffer());

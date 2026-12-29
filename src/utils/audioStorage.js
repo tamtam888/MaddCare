@@ -41,7 +41,9 @@ async function saveInScope(scope, audioId, blob) {
 }
 
 export async function saveAudioBlob(audioId, blob) {
-  return saveInScope(captureLocalMediaScope(), audioId, blob);
+  const scope = captureLocalMediaScope();
+  await saveInScope(scope, audioId, blob);
+  scope.assertCurrent();
 }
 
 // Capture a write-only capability before the microphone starts. Finishing a
@@ -83,6 +85,7 @@ export async function deleteAudioBlob(audioId) {
       tx.oncomplete = () => resolve();
       tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local audio deletion failed"));
     });
+    scope.assertCurrent();
   } finally {
     closeQuietly(db);
   }
