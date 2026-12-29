@@ -269,18 +269,71 @@ describe("complete cloud snapshot and non-recreating writes", () => {
     await expect(loadPatientsFromSupabase("test-owner", true)).rejects.toThrow("Invalid");
   });
 
-  it("updates an existing patient and refuses to recreate a row removed during sync", async () => {
-    const select = vi.fn().mockResolvedValue({ data: [], error: null });
-    const eq = vi.fn().mockReturnValue({ select });
-    const update = vi.fn().mockReturnValue({ eq });
+  function versionedTransport(remoteData = syntheticPatient, version = "2026-12-28T10:00:00.123456+00:00") {
+    const remote = { id_number: syntheticPatient.idNumber, data: remoteData, updated_at: version };
+    const maybeSingle = vi.fn().mockResolvedValue({ data: remote, error: null });
+    const readEq = vi.fn().mockReturnValue({ maybeSingle });
+    const select = vi.fn().mockResolvedValue({ data: [{ id_number: syntheticPatient.idNumber }], error: null });
+    const versionEq = vi.fn().mockReturnValue({ select });
+    const versionIs = vi.fn().mockReturnValue({ select });
+    const idEq = vi.fn().mockReturnValue({ eq: versionEq, is: versionIs });
+    const update = vi.fn().mockReturnValue({ eq: idEq });
     const insert = vi.fn();
     const upsert = vi.fn();
-    supabase.from.mockReset().mockReturnValue({ update, insert, upsert });
+    supabase.from.mockReset().mockReturnValue({
+      select: vi.fn().mockReturnValue({ eq: readEq }), update, insert, upsert,
+    });
+    return { maybeSingle, readEq, select, versionEq, versionIs, idEq, update, insert, upsert };
+  }
+
+  it("updates only the exact observed server version and advances its timestamp", async () => {
+    const version = "2090-01-01T00:00:00.123456+00:00";
+    const transport = versionedTransport(syntheticPatient, version);
+    const edited = { ...syntheticPatient, firstName: "New edit" };
+    await upsertPatientBatch([edited], new Map([[edited.idNumber, syntheticPatient]]));
+    expect(transport.readEq).toHaveBeenCalledWith("id_number", edited.idNumber);
+    expect(transport.idEq).toHaveBeenCalledWith("id_number", edited.idNumber);
+    expect(transport.versionEq).toHaveBeenCalledWith("updated_at", version);
+    expect(transport.update.mock.calls[0][0].data).toEqual(edited);
+    expect(Date.parse(transport.update.mock.calls[0][0].updated_at)).toBeGreaterThan(Date.parse(version));
+  });
+
+  it("does not overwrite an already changed server snapshot", async () => {
+    const transport = versionedTransport({ ...syntheticPatient, firstName: "Other device" });
+    await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]])))
+      .rejects.toThrow("reconciliation required");
+    expect(transport.update).not.toHaveBeenCalled();
+    expect(transport.insert).not.toHaveBeenCalled();
+  });
+
+  it("refuses to overwrite a row edited or removed between the read and update", async () => {
+    const transport = versionedTransport();
+    transport.select.mockResolvedValueOnce({ data: [], error: null });
     await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]])))
       .rejects.toThrow("not confirmed");
-    expect(eq).toHaveBeenCalledWith("id_number", syntheticPatient.idNumber);
-    expect(insert).not.toHaveBeenCalled();
-    expect(upsert).not.toHaveBeenCalled();
+    expect(transport.versionEq).toHaveBeenCalledWith("updated_at", "2026-12-28T10:00:00.123456+00:00");
+    expect(transport.insert).not.toHaveBeenCalled();
+    expect(transport.upsert).not.toHaveBeenCalled();
+  });
+
+  it("does not write when the row is absent before sending", async () => {
+    const transport = versionedTransport();
+    transport.maybeSingle.mockResolvedValueOnce({ data: null, error: null });
+    await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]])))
+      .rejects.toThrow("reconciliation required");
+    expect(transport.update).not.toHaveBeenCalled();
+    expect(transport.insert).not.toHaveBeenCalled();
+  });
+
+  it("conditions legacy null timestamps without treating missing timestamps as valid", async () => {
+    const transport = versionedTransport(syntheticPatient, null);
+    await upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]]));
+    expect(transport.versionIs).toHaveBeenCalledWith("updated_at", null);
+    transport.update.mockClear();
+    transport.maybeSingle.mockResolvedValueOnce({ data: { id_number: syntheticPatient.idNumber, data: syntheticPatient }, error: null });
+    await expect(upsertPatientBatch([syntheticPatient], new Map([[syntheticPatient.idNumber, syntheticPatient]])))
+      .rejects.toThrow("Invalid cloud patient version");
+    expect(transport.update).not.toHaveBeenCalled();
   });
 
   it("inserts only an explicitly new record and never overwrites an existing ID", async () => {

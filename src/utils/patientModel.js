@@ -29,6 +29,18 @@ const normalizePatientPreserve = (patient) => {
   };
 };
 
+// Compare JSON-shaped snapshots conservatively. A different server snapshot
+// is a conflict, not permission to overwrite a more recent clinical record.
+function sameSnapshot(a, b) {
+  if (!a || !b) return a === b;
+  const stable = value => JSON.stringify(value, (_, v) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]]))
+      : v
+  );
+  return stable(normalizePatientPreserve(a)) === stable(normalizePatientPreserve(b));
+}
+
 function preferNonEmpty(existingValue, incomingValue) {
   if (incomingValue === undefined || incomingValue === null) return existingValue;
 
@@ -152,4 +164,4 @@ function cleanUpdate(obj) {
 }
 
 
-export { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate };
+export { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate, sameSnapshot };

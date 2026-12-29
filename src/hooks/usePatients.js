@@ -10,7 +10,7 @@ import {
 import { isSupabaseConfigured } from "../lib/supabase";
 import { isPilotLoggedIn, syntheticAuth } from "../lib/pilotSession.js";
 
-import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "../utils/patientModel.js";
+import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate, sameSnapshot } from "../utils/patientModel.js";
 import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet, idbSet } from "../utils/patientLocalStorage.js";
 
 import { APP_IDENTIFIER_SYSTEM, createIfMissing, ensureMedplumPatient, resolveAudioAttachment, carePlanItemToCarePlan, upsertPlayableMedia } from "../utils/patientMedplumService.js";
@@ -23,18 +23,6 @@ import { usePatientCloudSync } from "./usePatientCloudSync.js";
 import { usePatientState } from "./usePatientState.js";
 import { localBackupDay, saveDailyCheckpoint } from "../utils/patientDailyBackup.js";
 import { planPatientBackupRecovery } from "../utils/patientBackupRecovery.js";
-
-// Compare JSON-shaped snapshots conservatively. A different server snapshot
-// is a conflict, not permission to overwrite a more recent clinical record.
-function sameSnapshot(a, b) {
-  if (!a || !b) return a === b;
-  const stable = value => JSON.stringify(value, (_, v) =>
-    v && typeof v === "object" && !Array.isArray(v)
-      ? Object.fromEntries(Object.keys(v).sort().map(key => [key, v[key]]))
-      : v
-  );
-  return stable(normalizePatientPreserve(a)) === stable(normalizePatientPreserve(b));
-}
 
 // A repeated save for a stable entry ID updates that entry instead of
 // appending another copy. Other entry types and IDs remain untouched.

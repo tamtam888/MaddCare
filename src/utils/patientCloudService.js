@@ -1,7 +1,7 @@
 import { supabase } from "../lib/supabase";
-import { requireClinicalPilotIdentity, syntheticAuth } from "../lib/pilotSession.js";
+import { currentPilotIdentityEpoch, requireClinicalPilotIdentity, syntheticAuth } from "../lib/pilotSession.js";
 import { ensureArray, trimId } from "./fhirPatient.js";
-import { normalizePatientPreserve } from "./patientModel.js";
+import { normalizePatientPreserve, sameSnapshot } from "./patientModel.js";
 
 const SUPABASE_TABLE = "mc_patients";
 
@@ -70,9 +70,11 @@ async function deletePatientFromSupabase(idNumber, therapistId, isAdmin) {
 export { loadPatientsFromSupabase, upsertPatientToSupabase, deletePatientFromSupabase };
 
 export async function upsertPatientBatch(batch, baselines = new Map()) {
+  const epoch = syntheticAuth ? null : currentPilotIdentityEpoch();
   for (const p of batch) {
     if (!syntheticAuth) {
       const identity = requireClinicalPilotIdentity();
+      if (currentPilotIdentityEpoch() !== epoch) throw new Error("Pilot identity changed during cloud write");
       if (!identity.isAdmin && p.therapistId !== identity.therapistId &&
           !ensureArray(p.allowedTherapists).includes(identity.therapistId)) {
         throw new Error("Patient is outside the verified account scope");
@@ -89,10 +91,44 @@ export async function upsertPatientBatch(batch, baselines = new Map()) {
     };
     // Only an explicitly new journal entry may insert. An update to a row
     // deleted after reconciliation must affect zero rows, never recreate it.
+    const base = baselines.get(id);
+    let query;
     const table = supabase.from(SUPABASE_TABLE);
-    const query = baselines.get(id) === null
-      ? table.insert(payload)
-      : table.update(payload).eq("id_number", id);
+    if (base === null) {
+      query = table.insert(payload);
+    } else if (base === undefined && syntheticAuth) {
+      // Legacy isolated queue harness; a real patient write requires a baseline.
+      query = table.update(payload).eq("id_number", id);
+    } else {
+      if (!base) throw new Error("Patient cloud baseline required");
+      // Compare the durable edit baseline with the latest authorized server
+      // record, then condition the write on the exact observed timestamp.
+      // No clinical JSON is placed in URL filters.
+      const { data: remote, error: readError } = await table
+        .select("id_number,data,updated_at").eq("id_number", id).maybeSingle();
+      if (readError) throw readError;
+      if (!remote || trimId(remote.id_number) !== id || !remote.data ||
+          !sameSnapshot(remote.data, base)) {
+        throw new Error("Cloud patient changed; reconciliation required");
+      }
+      const previousTime = remote.updated_at === null ? null : Date.parse(remote.updated_at);
+      if (remote.updated_at !== null && (typeof remote.updated_at !== "string" || !Number.isFinite(previousTime))) {
+        throw new Error("Invalid cloud patient version");
+      }
+      // Ensure writes from this client advance the observed version even
+      // if two writes occur within a single millisecond or clocks disagree.
+      if (previousTime !== null) {
+        payload.updated_at = new Date(Math.max(Date.now(), previousTime + 1)).toISOString();
+      }
+      if (!syntheticAuth) {
+        requireClinicalPilotIdentity();
+        if (currentPilotIdentityEpoch() !== epoch) throw new Error("Pilot identity changed during cloud write");
+      }
+      const update = supabase.from(SUPABASE_TABLE).update(payload).eq("id_number", id);
+      query = remote.updated_at === null
+        ? update.is("updated_at", null)
+        : update.eq("updated_at", remote.updated_at);
+    }
     const { data, error } = await query.select("id_number");
     if (error) throw error;
     if (!Array.isArray(data) || data.length !== 1 || trimId(data[0]?.id_number) !== id) {
