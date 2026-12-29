@@ -5,6 +5,8 @@ import { useLanguage } from "../i18n/LanguageContext";
 import "./AttachReports.css";
 import { redactClinicalPayload } from "../../server/aiPrivacy.js";
 import { buildReportMetrics, metricNumber } from "../../server/reportMetrics.js";
+import { fetchReviewedAi } from "../lib/aiRequest.js";
+import { currentPilotIdentityEpoch } from "../lib/pilotSession.js";
 
 function AttachReports(props) {
   // A draft, local patient header and pending AI request belong to one patient.
@@ -179,6 +181,7 @@ function PatientScopedReports({
     if (selectedCount === 0 || !previewIsCurrent || activeRequest.current) return;
     const outgoing = aiPreview.payload;
     const controller = new AbortController();
+    const accountEpoch = currentPilotIdentityEpoch();
     activeRequest.current = controller;
     setAiPreview(null);
 
@@ -186,7 +189,8 @@ function PatientScopedReports({
     setAiError("");
 
     try {
-      const res = await fetch("/api/ai/treatment-report", {
+      const baseUrl = String(import.meta.env.VITE_AI_SERVER_URL || "").trim().replace(/\/$/, "");
+      const res = await fetchReviewedAi(`${baseUrl}/api/ai/treatment-report`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(outgoing),
@@ -194,8 +198,7 @@ function PatientScopedReports({
       });
 
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new Error(text || "AI request failed");
+        throw new Error("AI request failed");
       }
 
       const data = await res.json().catch(() => ({}));
@@ -203,7 +206,7 @@ function PatientScopedReports({
       // Do not trust model-generated KPI values, including from older servers.
       const nextKpi = buildReportMetrics(outgoing);
 
-      if (controller.signal.aborted || !mounted.current) return;
+      if (controller.signal.aborted || !mounted.current || currentPilotIdentityEpoch() !== accountEpoch) return;
       if (!nextReportText) throw new Error("Empty AI response");
 
       setReportText(nextReportText);

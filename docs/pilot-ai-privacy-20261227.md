@@ -25,11 +25,7 @@ changed. All tests used synthetic data and mocked network requests.
 
 ## Outstanding security work (do not use real clinical data yet)
 
-- The existing AI proxy does not verify authenticated Supabase identity on
-  its routes. CORS is not authentication. Server-side authentication and
-  rate limits, provider retention/configuration and medical-data processing
-  review remain release gates. Generic filtering cannot identify all names
-  in a direct API request without approved context.
+- The AI proxy now checks the caller's token against Supabase Auth, live administrator-managed claims and the profile under the caller's RLS permissions. See the implementation review below. CORS alone is not authentication. Rate limits, provider retention/configuration and medical-data processing review remain release gates. Generic filtering cannot identify all names in a direct API request without approved context.
 - Browser SpeechRecognition may process speech using a browser-provider
   service before the text can be redacted; the UI now warns of this. Do not
   dictate identifiers. On-device speech recognition must be specifically
@@ -52,3 +48,9 @@ passed with zero warnings, and Vite build passed with an existing dynamic
 import optimization warning for LoginPage. New synthetic tests cover known
 Hebrew/English identifiers, generic patterns, report fields, no request
 before approval, cancel flow, and keeping the source unchanged.
+
+## Authenticated AI proxy review (2026-12-29)
+- Both AI routes require a current authenticated clinical role (therapist or clinical admin), verified by the configured Supabase Auth endpoint, current app_metadata and the RLS-scoped active profile. Directory-only administrators, anonymous users, expired/foreign tokens, mismatched identities, inactive profiles, invalid configuration and verification outages are denied before clinical body parsing or provider access. No service-role key or patient ID is sent to Auth; the profile query uses the authenticated therapist ID only.
+- The browser sends its current account's access token in the Authorization header, over HTTPS (loopback only for development), with redirect following disabled; an account switch or cancellation while resolving the token prevents the request. Both note and report requests use the configured AI server when available. Existing preview and approval workflows remain intact. Tests use only fake tokens, synthetic profiles, mocked network and synthetic text.
+- Deployment requires server-only environment SUPABASE_URL and SUPABASE_PUBLISHABLE_KEY (or existing public SUPABASE_ANON_KEY), matching the frontend project, and a restricted ALLOWED_ORIGIN. Do not use a service-role key. Missing configuration deliberately blocks AI requests; local note entry remains available. No production environment was changed.
+- This is an application authorization gate, not proof that arbitrary free text is anonymized, that supplied content belongs to an authorized patient, or that a signed-out access token is immediately revoked. No patient data is queried by the AI proxy. A distributed limiter, strict live-session revocation, provider data-handling review and staged end-to-end tests with two synthetic users remain release requirements.

@@ -3,6 +3,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
+import { createAiAuthorization, requireAiAuthorization } from "./aiAuthorization.js";
 
 dotenv.config();
 
@@ -19,11 +20,13 @@ const app = express();
 const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
 app.use(cors({ origin: allowedOrigin }));
 
-app.use(express.json({ limit: "1mb" }));
-app.use("/api/ai", (_req, res, next) => {
-  res.setHeader("Cache-Control", "no-store");
-  next();
+const authorizeAi = createAiAuthorization({
+  supabaseUrl: process.env.SUPABASE_URL,
+  publicKey: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY,
 });
+// Authenticate before parsing clinical request bodies or reaching the AI provider.
+app.use("/api/ai", requireAiAuthorization(authorizeAi));
+app.use(express.json({ limit: "1mb" }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function requireApiKey(res) {

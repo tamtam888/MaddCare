@@ -10,6 +10,7 @@ import { MAX_DRAFT_AUDIO_BYTES } from "../utils/encryptedVisitDraft.js";
 import { recoverVisitAudio } from "../utils/recoverVisitAudio.js";
 import { getCurrentIdentity, patientJournalKey } from "../utils/patientIdentity.js";
 import { currentPilotIdentityEpoch, isPilotLoggedIn } from "../lib/pilotSession.js";
+import { fetchReviewedAi } from "../lib/aiRequest.js";
 
 function pickMimeType() {
   const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"];
@@ -74,6 +75,7 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
   }
 
   const endpoint = `${baseUrl}/api/ai/improve-visit`;
+  const accountEpoch = currentPilotIdentityEpoch();
   console.log("[AI] POST →", endpoint);
 
   // 15-second hard timeout so the UI never hangs
@@ -85,11 +87,12 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
 
   // Forward the caller's abort signal to the timeout controller
   if (signal) {
-    signal.addEventListener("abort", () => timeoutController.abort(), { once: true });
+    if (signal.aborted) timeoutController.abort();
+    else signal.addEventListener("abort", () => timeoutController.abort(), { once: true });
   }
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchReviewedAi(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
@@ -103,6 +106,7 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
     }
 
     const data = await res.json().catch(() => ({}));
+    if (signal?.aborted || currentPilotIdentityEpoch() !== accountEpoch) throw new DOMException("Request cancelled", "AbortError");
     const out = data?.text ?? data?.improvedText ?? data?.result;
     if (typeof out !== "string" || !out.trim()) {
       throw new Error("AI returned an empty response");
