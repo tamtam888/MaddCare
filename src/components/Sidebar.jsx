@@ -44,7 +44,7 @@ function Sidebar() {
     if (!syntheticAuth) {
       // The session locks synchronously before network sign-out; preserve local clinical data.
       try { await signOutPilot(); } catch { /* logout latch still denies access */ }
-      try { if (medplum.isAuthenticated()) await medplum.signOut(); } catch { /* separate integration */ }
+      try { await medplum.signOut(); } catch { /* separate integration */ }
       window.location.replace("/login");
       return;
     }

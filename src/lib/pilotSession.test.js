@@ -56,6 +56,22 @@ describe("verified pilot authentication (synthetic)", () => {
   ])("rejects %s", async (_label, nextUser, nextProfile) => {
     expect(await auth.verifyPilotSession(clientFor(nextUser, nextProfile))).toBeNull();
   });
+  it("accepts only an administrator-provisioned Medplum binding for the current role and request", async () => {
+    const binding = {projectId:"project-a",membershipId:"membership-a",practitionerId:"practitioner-a",therapistId:profile.national_id,role:"therapist",requestId:"request-a"};
+    const metadata = {...user.app_metadata,medicalcare_request_id:"request-a",medicalcare_medplum_binding:binding};
+    const verified = await auth.verifyPilotSession(clientFor({...user,app_metadata:metadata}));
+    expect(verified.medplumBinding).toMatchObject({projectId:"project-a",membershipId:"membership-a",practitionerId:"practitioner-a"});
+    const forged = await auth.verifyPilotSession(clientFor({...user,user_metadata:{medicalcare_medplum_binding:binding}}));
+    expect(forged.medplumBinding).toBeNull();
+    const changed = await auth.verifyPilotSession(clientFor({...user,app_metadata:{...metadata,medicalcare_request_id:"request-b"}}));
+    expect(changed.medplumBinding).toBeNull();
+    auth.activatePilotIdentity(verified);
+    const epoch = auth.currentPilotIdentityEpoch();
+    auth.activatePilotIdentity({...verified,expiresAt:verified.expiresAt+1000});
+    expect(auth.currentPilotIdentityEpoch()).toBe(epoch);
+    auth.clearPilotIdentity();
+    expect(auth.currentPilotIdentityEpoch()).toBeGreaterThan(epoch);
+  });
   it("rejects the session when Auth verification fails", async () => {
     const client = clientFor();
     client.auth.getUser.mockResolvedValue({ error: new Error("Synthetic offline"), data: {} });

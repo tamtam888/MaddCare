@@ -203,6 +203,12 @@ function ClinicalApp() {
   }, []);
 
   const handleConnectMedplum = async () => {
+    if (!syntheticAuth && !currentPilotIdentity()?.medplumBinding) {
+      alert(document.documentElement.lang === "he"
+        ? "טרם אומת שיוך החשבון ל-Medplum. השמירה המקומית זמינה. יש לפנות למנהל המערכת."
+        : "The Medplum account link has not been verified. Local saving remains available. Contact your administrator.");
+      return;
+    }
     try {
       if (medplum.isAuthenticated()) {
         const confirmDisconnect = window.confirm("Are you sure you want to disconnect from Medplum?");
@@ -211,7 +217,7 @@ function ClinicalApp() {
           setMedplumProfile(null);
         }
       } else {
-        medplum.signInWithRedirect();
+        await medplum.signInWithRedirect();
       }
     } catch (error) {
       if (import.meta.env.DEV) console.error("Connect/disconnect failed:", error);

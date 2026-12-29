@@ -8,16 +8,24 @@ const SIGNED_OUT_KEY = "mc_pilot_signed_out";
 const DISPLAY_KEYS = ["mc_logged_in", "mc_role", "mc_therapistId", "mc_therapistName",
   "mc_display_name", "mc_user_full_name", "mc_user_name", "mc_full_name", "mc_adminTherapistFilter"];
 let verifiedIdentity = null;
+let identityEpoch = 0;
+const identityScope = identity => identity ? JSON.stringify([
+  identity.userId, identity.therapistId, identity.role, identity.medplumBinding ?? null,
+]) : null;
+
+export function currentPilotIdentityEpoch() { return identityEpoch; }
 
 export function currentPilotIdentity() {
   return verifiedIdentity && verifiedIdentity.expiresAt > Date.now() ? verifiedIdentity : null;
 }
 
 export function clearPilotIdentity() {
+  identityEpoch++;
   verifiedIdentity = null;
 }
 
 export function activatePilotIdentity(identity) {
+  if (identityScope(identity) !== identityScope(verifiedIdentity)) identityEpoch++;
   verifiedIdentity = identity;
 }
 
@@ -49,7 +57,18 @@ export function identityFromVerifiedUser(user, session, profile) {
       metadata?.medicalcare_active !== true || profile?.active !== true ||
       profile?.national_id !== therapistId || profile?.role !== role ||
       !Number.isFinite(expiresAt) || expiresAt <= Date.now()) return null;
-  return Object.freeze({ userId: user.id, therapistId, role, isAdmin: role === "admin",
+  // Optional Medplum binding is accepted only from administrator-managed
+  // app_metadata on the verified Auth user. Never infer IDs from names.
+  const binding = metadata.medicalcare_medplum_binding;
+  const fhirId = value => typeof value === "string" && /^[A-Za-z0-9.-]{1,64}$/.test(value);
+  const medplumBinding = binding && role !== "system_admin" &&
+    binding.therapistId === therapistId && binding.role === role &&
+    typeof metadata.medicalcare_request_id === "string" && metadata.medicalcare_request_id.length > 0 &&
+    binding.requestId === metadata.medicalcare_request_id &&
+    fhirId(binding.projectId) && fhirId(binding.membershipId) && fhirId(binding.practitionerId)
+    ? Object.freeze({ projectId: binding.projectId, membershipId: binding.membershipId,
+        practitionerId: binding.practitionerId, requestId: binding.requestId }) : null;
+  return Object.freeze({ userId: user.id, therapistId, role, isAdmin: role === "admin", medplumBinding,
     displayName: typeof profile.full_name === "string" ? profile.full_name : "",
     expiresAt });
 }
