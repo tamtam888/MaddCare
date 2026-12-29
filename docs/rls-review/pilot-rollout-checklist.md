@@ -12,7 +12,10 @@ Inventory on 2026-12-27: 11 patient rows, 11 profiles, 2 intake rows,
 have no valid owner (six null, one unmatched). No patient JSON identity
 mismatches or orphaned intake links were reported. Recheck immediately before
 the backup; these are counts, not a backup or evidence of current security.
-Use `preflight-read-only.sql` for aggregate checks. Check all exposed schemas,
+Use `preflight-read-only.sql` for aggregate checks and
+`preflight-access-read-only.sql` to distinguish RLS enablement from actual
+browser grants, legacy policies, password-column access, RPC execution and
+Auth mapping. Check all exposed schemas,
 grants, policies, RPCs, storage, extensions, settings and integrations.
 
 ## 2. Private backup and verified restore - blocking gate

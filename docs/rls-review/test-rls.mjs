@@ -34,6 +34,18 @@ const IA='00000000-0000-4000-a000-000000000001', IB='00000000-0000-4000-a000-000
 try {
   await db.exec(await file('fixture.sql'));
   const proposal = await file('proposed-policy.sql');
+  const accessPreflight = await file('preflight-access-read-only.sql');
+  await test('read-only preflight detects legacy browser grants despite enabled RLS',async()=>{
+    const [r]=await rows(accessPreflight);
+    assert.equal(r.target_table_count,3);
+    assert.ok(r.table_checks.every(t=>t.rls_enabled&&t.anon_grant&&t.anon_or_public_policies>0));
+    assert.equal(r.anon_password_read,true);
+    assert.equal(r.authenticated_password_read,true);
+    assert.equal(r.legacy_rpc_browser_execute,true);
+    assert.equal(r.auth_link_column,false);
+    assert.equal(r.private_schema,false);
+    assert.equal(r.auth_accounts,0);
+  });
   await test('candidate refuses use without an explicit synthetic marker', async()=>{
     await assert.rejects(db.exec(proposal),/synthetic review environment required/);
     await db.exec('rollback');
@@ -55,6 +67,17 @@ try {
   });
   await db.exec("delete from public.mc_patients where id_number='unassigned-with-share'");
   await db.exec(proposal);
+  await test('read-only preflight confirms removal of legacy grants but does not imply provisioned Auth',async()=>{
+    const [r]=await rows(accessPreflight);
+    assert.equal(r.target_table_count,3);
+    assert.ok(r.table_checks.every(t=>t.rls_enabled&&!t.anon_grant&&t.anon_or_public_policies===0));
+    assert.equal(r.anon_password_read,false);
+    assert.equal(r.authenticated_password_read,false);
+    assert.equal(r.legacy_rpc_browser_execute,false);
+    assert.equal(r.auth_link_column,true);
+    assert.equal(r.private_schema,true);
+    assert.equal(r.auth_accounts,0);
+  });
   await test('existing Intake timestamp trigger has a fixed trusted search path',async()=>{
     const [fn]=await rows("select proconfig, has_function_privilege('anon',oid,'EXECUTE') as anon_exec, has_function_privilege('authenticated',oid,'EXECUTE') as authenticated_exec from pg_proc where oid='public.set_mc_intakes_updated_at()'::regprocedure");
     assert.deepEqual(fn.proconfig,['search_path=pg_catalog']);

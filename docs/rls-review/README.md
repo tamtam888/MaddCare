@@ -42,7 +42,7 @@ npm test --prefix docs/rls-review
 
 The pinned PGlite engine is embedded PostgreSQL, not an external Supabase service. Tests create an ephemeral database, simulate Auth JWT context and the roles using synthetic fixtures, execute the real proposed SQL, and assert actual rows/errors. The test runner never accepts a database URL and makes no clinical API requests. It tests the guard, transaction rollback on unknown policy, anonymous access, own/shared/other patient operations, role and ACL tampering, password/RPC permissions, administrator share/revoke, Intake access, and inactive/unlinked/expired/revoked identities.
 
-Local review: 266 synthetic PostgreSQL/account-operation test cases passed across the current suites; latest app tests 336/336, ESLint with zero warnings and Production Build passed. Local simulation does not validate the Supabase token gateway, real Auth provisioning, true session revocation timing, PostgREST schema cache, storage/RPC permissions or concurrency on deployed services.
+Local review: 268 synthetic PostgreSQL/account-operation test cases passed across the current suites; latest app tests 336/336, ESLint with zero warnings and Production Build passed. Local simulation does not validate the Supabase token gateway, real Auth provisioning, true session revocation timing, PostgREST schema cache, storage/RPC permissions or concurrency on deployed services.
 
 ## Release gate (requires owner approval; no live changes)
 
@@ -60,3 +60,12 @@ Documentation reviewed: https://supabase.com/docs/guides/database/postgres/row-l
 ## Actual gateway test runner (not executed against the pilot yet)
 
 `node docs/rls-review/verify-live-isolation.mjs` is a no-network dry run by default. After the backup, reviewed migration, and explicit synthetic-project approval, a trusted operator can run it with `--execute-synthetic`, a project URL matching `MEDICALCARE_TEST_APPROVED_REF`, `MEDICALCARE_TEST_BACKUP_VERIFIED` equal to that reference after verified backup/restore, and the publishable and service-role credentials injected securely as environment variables. Never provide credentials in chat, git or browser bundles. It creates four unique synthetic Auth accounts (two therapists, clinical admin, non-clinical admin), checks actual PostgREST isolation/sharing/Intake and deletes only the run-specific fixtures. The runner does not provision permanent accounts, remove existing personal details, or create a deployment. Credential/cleanup failures require review. The local PGlite results do not substitute for this real gateway run.
+
+The read-only preflight catalog check (`preflight-access-read-only.sql`)
+reports anonymous/public policies separately from RLS enablement, checks
+effective table and column grants, legacy RPC execution, and the presence of
+Auth linkage and accounts. It does not return credentials or patient data.
+Its two isolated tests confirm that permissive legacy policies are detected
+and that the candidate removes these grants without provisioning an Auth
+account. Results are not a substitute for a verified backup or actual
+PostgREST tests; do not apply review SQL directly to a hosted project.
