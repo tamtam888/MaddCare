@@ -7,6 +7,7 @@ const REVIEW_PATH="/api/pilot/accounts/invitation-review";
 const ACTIVATE_PATH="/api/pilot/accounts/activate";
 const ROLE_STAGE_PATH="/api/pilot/accounts/role-change";
 const ROLE_REVIEW_PATH="/api/pilot/accounts/role-change-review";
+const ROLE_RECOVER_PATH="/api/pilot/accounts/role-change-recover";
 const ROLE_ACTIVATE_PATH="/api/pilot/accounts/role-change-activate";
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ROLES=["therapist","admin","system_admin"];
@@ -17,6 +18,7 @@ export const pilotActivationReviewEnabled=()=>pilotAccountActionsEnabled()&&impo
 export const pilotActivationEnabled=()=>pilotActivationReviewEnabled()&&import.meta.env.VITE_PILOT_ACTIVATION_ENABLED==="true";
 export const pilotRoleChangesEnabled=()=>pilotAccountActionsEnabled()&&import.meta.env.VITE_PILOT_ROLE_CHANGES_ENABLED==="true";
 export const pilotRoleActivationEnabled=()=>pilotRoleChangesEnabled()&&import.meta.env.VITE_PILOT_ROLE_ACTIVATION_ENABLED==="true";
+export const pilotRoleRecoveryEnabled=()=>pilotRoleChangesEnabled()&&import.meta.env.VITE_PILOT_ROLE_RECOVERY_ENABLED==="true";
 const roleTarget=(actor,target)=>Boolean(actor?.role==="admin"&&target&&typeof target.idNumber==="string"&&/^\d{9}$/.test(target.idNumber)&&
   target.idNumber!==actor.therapistId&&ROLES.includes(target.role));
 export const mayChangeRole=(actor,target)=>roleTarget(actor,target)&&target.active===true;
@@ -77,7 +79,7 @@ export async function reviewPilotRoleChange(target){
   const actor=requirePilotIdentity();
   if(!mayReviewRole(actor,target))fail("FORBIDDEN");
   return sendAccountAction(actor,ROLE_REVIEW_PATH,{targetId:target.idNumber,currentRole:target.role},
-    ["not_eligible","awaiting_session_revocation","ready_for_review","reconciliation_required"],"role");
+    ["not_eligible","awaiting_session_revocation","ready_for_review","reconciliation_required","ready_for_recovery","awaiting_recovery_signout"],"role");
 }
 
 export async function activatePilotRoleChange({requestId,target,requestedRole}){
@@ -87,6 +89,15 @@ export async function activatePilotRoleChange({requestId,target,requestedRole}){
   if(!mayReviewRole(actor,target))fail("FORBIDDEN");
   return sendAccountAction(actor,ROLE_ACTIVATE_PATH,{requestId,targetId:target.idNumber,requestedRole},
     ["role_activated","already_role_changed","reconciliation_required"]);
+}
+
+export async function recoverPilotRoleChange({requestId,target,requestedRole}){
+  if(!pilotRoleRecoveryEnabled())fail("DISABLED");
+  if(typeof requestId!=="string"||!UUID.test(requestId)||!ROLES.includes(requestedRole))fail("INVALID_REQUEST");
+  const actor=requirePilotIdentity();
+  if(!mayReviewRole(actor,target)||target.role!==requestedRole)fail("FORBIDDEN");
+  return sendAccountAction(actor,ROLE_RECOVER_PATH,{requestId,targetId:target.idNumber,requestedRole},
+    ["role_activated","already_role_changed"]);
 }
 
 // All operations reuse the single verified session/HTTP boundary.

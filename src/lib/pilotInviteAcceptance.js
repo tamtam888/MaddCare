@@ -48,18 +48,18 @@ export function createInviteClient({ url = import.meta.env.VITE_SUPABASE_URL,
   }});
 }
 
-function verifiedIdentity(user, session, now) {
+function verifiedIdentity(user, session, now, allowActive=false) {
   const m = user?.app_metadata;
   if (!user || !session || user.id !== session.user?.id || !UUID.test(user.id??"") ||
-      user.is_anonymous !== false || !user.email_confirmed_at || m?.medicalcare_active !== false ||
+      user.is_anonymous !== false || !user.email_confirmed_at || (m?.medicalcare_active !== false && !(allowActive&&m?.medicalcare_active===true)) ||
       !UUID.test(m?.medicalcare_request_id??"") || typeof m.medicalcare_therapist_id !== "string" ||
       !/^\d{9}$/.test(m.medicalcare_therapist_id) || !ROLES.includes(m.medicalcare_role) ||
       typeof session.access_token !== "string" || !session.access_token ||
       !Number.isFinite(session.expires_at) || session.expires_at*1000 <= now()) return null;
-  return {uid:user.id,requestId:m.medicalcare_request_id,role:m.medicalcare_role,therapistId:m.medicalcare_therapist_id};
+  return {uid:user.id,requestId:m.medicalcare_request_id,role:m.medicalcare_role,therapistId:m.medicalcare_therapist_id,active:m.medicalcare_active};
 }
 const same = (a,b) => a && b && a.uid===b.uid && a.requestId===b.requestId &&
-  a.role===b.role && a.therapistId===b.therapistId;
+  a.role===b.role && a.therapistId===b.therapistId && a.active===b.active;
 
 // Per-page, nonpersistent, single-use controller. The only mutation is
 // setting the invited Auth user's own password. Never writes profiles,
@@ -121,7 +121,7 @@ export function pendingPasswordIsValid(password,roleChange=false){
   return roleChange?typeof password==="string"&&password.length>0&&new TextEncoder().encode(password).length<=1024:passwordIsValid(password,password);
 }
 
-export function createInvitePasswordProof({factory=createInviteClient,fetcher=globalThis.fetch,now=Date.now,roleChange=false}={}){
+export function createInvitePasswordProof({factory=createInviteClient,fetcher=globalThis.fetch,now=Date.now,roleChange=false,allowRoleRecovery=import.meta.env.VITE_PILOT_ROLE_RECOVERY_ENABLED==="true"}={}){
   let closed=false,started=false;
   function close(){closed=true;}
   async function submit(email,password){
@@ -135,7 +135,7 @@ export function createInvitePasswordProof({factory=createInviteClient,fetcher=gl
       const session=login.data?.session;
       if(login.error||!session||closed)return "invalid";
       const verified=await client.auth.getUser(session.access_token);
-      const identity=verifiedIdentity(verified.data?.user,session,now);
+      const identity=verifiedIdentity(verified.data?.user,session,now,roleChange&&allowRoleRecovery);
       if(verified.error||!identity||closed||
         verified.data.user.email?.toLowerCase()!==email.toLowerCase())return "invalid";
       const sameSession=async()=>{
@@ -153,7 +153,7 @@ export function createInvitePasswordProof({factory=createInviteClient,fetcher=gl
       // A successful proof is not activation. Recheck verified pending identity
       // again before requesting revocation of all of THIS account's sessions.
       const check=await client.auth.getUser(session.access_token);
-      if(check.error||!same(identity,verifiedIdentity(check.data?.user,session,now))||!await sameSession())return "reconciliation_required";
+      if(check.error||!same(identity,verifiedIdentity(check.data?.user,session,now,roleChange&&allowRoleRecovery))||!await sameSession())return "reconciliation_required";
       const logout=await client.auth.signOut({scope:"global"});
       if(!logout||logout.error||closed)return "reconciliation_required";
       globalDone=true;

@@ -104,6 +104,11 @@ profile remains inactive until the independent administrator approval, that
 only post-activation sessions can access the new role, and that the other
 account stays signed in. Test failure/reconciliation and HE/EN mobile flow.
 No actual provider signout was executed in automated isolated tests.
+Test separately the confirmed-but-interrupted provider activation recovery,
+including stale claims, concurrent login, failed provider write, and an
+unrelated administrator. Require an explicit original clinical-admin approval;
+verify that no repeat provider mutation occurs, and hold unresolved or
+inconsistent requests for operator reconciliation.
 
 ## 5. Release evidence
 

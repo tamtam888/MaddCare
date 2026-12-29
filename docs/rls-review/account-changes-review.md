@@ -150,3 +150,33 @@ session still blocks activation. Actual provider behavior, OAuth-only accounts
 (the isolated workflow currently supports password accounts only), durable
 reconciliation and the live endpoint remain release gates. No hosted project,
 real session, deployment, secret or active database has been changed.
+
+## Explicit completion recovery candidate
+
+A lost provider reply may leave an already-approved role active in Auth but
+the profile safely inactive. The existing directory now distinguishes
+ready_for_recovery and awaiting_recovery_signout from unresolved failures.
+With the independent VITE_PILOT_ROLE_RECOVERY_ENABLED and server/HTTP
+enableRoleRecovery flags, the original eligible clinical administrator can
+explicitly complete that exact request at /api/pilot/accounts/role-change-recover.
+No additional provider writes are made, no existing claim is reset. SQL reuses
+the normal completion transaction and checks the inactive profile, original
+preparation and activation claims, exact correlated active Auth metadata,
+absence of sessions, current actor and ownership/reference constraints. A new
+completion cutoff and recovery_completed_at record are committed together.
+A completed request is idempotent and never reactivates a subsequently frozen
+account. Recovery is separately approved rather than extending the original
+normal activation claim's ten-minute limit.
+
+When correlated Auth metadata is already active but the exact request is still
+unresolved, the existing isolated password signout may verify that account
+only if recovery is explicitly enabled on both client and server. The SQL
+gate refuses a completed or unrelated account; no invitation verification
+behavior is widened. After signout, review and recovery both independently
+check session absence. If provider state did not change, is inconsistent,
+or cannot be verified, the system keeps the account inactive and requires
+operator reconciliation rather than resetting the claim, replaying the write
+or restoring privileges automatically. This candidate does not implement a
+manual provider rollback, cancellation, administrator reassignment, or OAuth
+verification. Real Supabase and recovery of ambiguous unapplied requests
+remain release gates. All tests are synthetic; the live pilot is unchanged.

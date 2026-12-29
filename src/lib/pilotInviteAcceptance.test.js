@@ -116,11 +116,11 @@ describe("pending invitation fresh password proof",()=>{
   const pending={...user,email};
   const proofSession={...session,user:pending};
   const success=()=>new Response(JSON.stringify({state:"password_proof_recorded"}),{headers:{"content-type":"application/json"}});
-  function proofFixture(roleChange=false){
+  function proofFixture(roleChange=false,allowRoleRecovery=false){
     const auth={signInWithPassword:vi.fn(async()=>({data:{session:proofSession}})),getUser:vi.fn(async()=>({data:{user:pending}})),
       getSession:vi.fn(async()=>({data:{session:proofSession}})),signOut:vi.fn(async()=>({error:null}))};
     const factory=vi.fn(()=>({auth})),fetcher=vi.fn(async()=>roleChange?new Response(JSON.stringify({state:"role_signout_verified"}),{headers:{"content-type":"application/json"}}):success());
-    return {auth,factory,fetcher,flow:createInvitePasswordProof({factory,fetcher,now,roleChange})};
+    return {auth,factory,fetcher,flow:createInvitePasswordProof({factory,fetcher,now,roleChange,allowRoleRecovery})};
   }
   it("sends only the new isolated bearer and empty body, then requests global sign-out",async()=>{
     const f=proofFixture();
@@ -139,6 +139,17 @@ describe("pending invitation fresh password proof",()=>{
     expect(f.auth.signInWithPassword).toHaveBeenCalledExactlyOnceWith({email,password:"existing"});
     expect(f.fetcher).toHaveBeenCalledExactlyOnceWith("/api/pilot/accounts/role-change-signout",expect.objectContaining({body:"{}",headers:{"Content-Type":"application/json",Authorization:"Bearer "+session.access_token}}));
     expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"global"});
+  });
+  it("recovery signout accepts active provider metadata only after separate server verification",async()=>{
+    const f=proofFixture(true,true);
+    const active={...pending,app_metadata:{...pending.app_metadata,medicalcare_active:true}};
+    f.auth.getUser.mockResolvedValue({data:{user:active}});
+    expect(await f.flow.submit(email,password)).toBe("proof_recorded_pending_review");
+    expect(f.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"global"});
+    const denied=proofFixture(true,true);denied.auth.getUser.mockResolvedValue({data:{user:active}});
+    denied.fetcher.mockResolvedValueOnce(new Response("{}",{status:403,headers:{"content-type":"application/json"}}));
+    expect(await denied.flow.submit(email,password)).toBe("reconciliation_required");
+    expect(denied.auth.signOut).toHaveBeenCalledExactlyOnceWith({scope:"local"});
   });
   it("role-change signout never accepts an invitation proof or an uncertain server response",async()=>{
     const f=proofFixture(true);f.fetcher.mockResolvedValueOnce(success());

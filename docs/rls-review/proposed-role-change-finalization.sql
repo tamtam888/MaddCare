@@ -6,6 +6,9 @@ begin
     then raise exception 'MedicalCare: synthetic review environment required'; end if;
 end $$;
 
+-- Persist the fact of a separately approved recovery without replacing the original claim.
+alter table medicalcare_private.account_change_requests add column recovery_completed_at timestamptz;
+
 -- A durable one-time claim for the provider's pending-role update.
 -- Freeze the profile via stage_account_role_change first, in the same
 -- transaction. Only the trusted adapter receives UID/email.
@@ -99,14 +102,14 @@ begin
     where target_uid=auth.uid() and request_id::text=c->'app_metadata'->>'medicalcare_request_id'
       and action='role_change' and state in ('role_staged','role_prepared_inactive')
       and completed_at is null and preparation_claimed_at is not null
-      and activation_claimed_at is null;
+      and ((activation_claimed_at is null and c->'app_metadata'->'medicalcare_active'='false'::jsonb)
+        or (state='role_prepared_inactive' and activation_claimed_at is not null and c->'app_metadata'->'medicalcare_active'='true'::jsonb));
   if not found or auth.uid() is null
     or c->'app_metadata'->>'medicalcare_therapist_id' is distinct from r.national_id
     or c->'app_metadata'->>'medicalcare_role' is distinct from r.requested_role
-    or c->'app_metadata'->'medicalcare_active' is distinct from 'false'::jsonb
     or jsonb_typeof(c->'password_verified_at') is distinct from 'number'
     or c->>'password_verified_at' !~ '^[0-9]{1,12}$'
-    or medicalcare_private.role_activation_target(r.request_id,false,true,false) is null
+    or medicalcare_private.role_activation_target(r.request_id,r.activation_claimed_at is not null,true,false) is null
     then raise exception 'Verified pending role change required' using errcode='42501'; end if;
   proof_at:=pg_catalog.to_timestamp((c->>'password_verified_at')::double precision);
   if proof_at<date_trunc('second',r.preparation_claimed_at)
@@ -137,7 +140,13 @@ begin
   if not found or not exists(select 1 from public.profiles p where p.national_id=p_id and p.auth_user_id=r.target_uid
     and p.active is false and p.role=p_current and p.role=case when r.state='role_staged' then r.previous_role else r.requested_role end)
     then return jsonb_build_object('state','not_eligible'); end if;
-  if r.preparation_claimed_at is null or r.activation_claimed_at is not null
+  if r.preparation_claimed_at is not null and r.activation_claimed_at is not null
+    and medicalcare_private.role_activation_target(r.request_id,true,false,false) is not null
+    then
+      if exists(select 1 from auth.sessions s where s.user_id=r.target_uid)
+        then v_state:='awaiting_recovery_signout';
+      else v_state:='ready_for_recovery'; end if;
+  elsif r.preparation_claimed_at is null or r.activation_claimed_at is not null
     or medicalcare_private.role_activation_target(r.request_id,false,true,false) is null
     then v_state:='reconciliation_required';
   elsif exists(select 1 from auth.sessions s where s.user_id=r.target_uid)
@@ -165,15 +174,17 @@ begin
   return jsonb_build_object('state','role_activation_claimed','uid',r.target_uid,'email',e);
 end $$;
 
-create function medicalcare_private.finish_role_change_activation(p_request uuid,p_id text,p_role text)
+create function medicalcare_private.complete_role_change_activation(p_request uuid,p_id text,p_role text,p_recovery boolean)
 returns text language plpgsql security definer set search_path=''
 as $$
 declare r medicalcare_private.account_change_requests; cutoff timestamptz;
 begin
   lock table public.profiles in share row exclusive mode;
   r:=medicalcare_private.role_activation_request(p_request,p_id,p_role);
+  if p_recovery and r.completed_at is not null then return 'already_role_changed'; end if;
   if r.completed_at is not null or r.activation_claimed_at is null
-    or r.activation_claimed_at<pg_catalog.now()-interval '10 minutes'
+    or (p_recovery and r.preparation_claimed_at is null)
+    or (not p_recovery and r.activation_claimed_at<pg_catalog.now()-interval '10 minutes')
     then raise exception 'Role change requires reconciliation' using errcode='42501'; end if;
   perform 1 from auth.users where id in (r.target_uid,auth.uid()) order by id for share;
   lock table public.mc_patients,public.mc_intakes in share mode;
@@ -181,11 +192,23 @@ begin
   if medicalcare_private.role_activation_target(p_request,true) is null
     then raise exception 'Role change requires reconciliation' using errcode='42501'; end if;
   cutoff:=pg_catalog.clock_timestamp();
-  update medicalcare_private.account_change_requests set state='role_activated',completed_at=cutoff,changed_at=cutoff where request_id=p_request;
+  update medicalcare_private.account_change_requests set state='role_activated',completed_at=cutoff,changed_at=cutoff,
+    recovery_completed_at=case when p_recovery then cutoff else recovery_completed_at end where request_id=p_request;
   update public.profiles set active=true where auth_user_id=r.target_uid and active is false;
   if not found then raise exception 'Role change requires reconciliation' using errcode='42501'; end if;
   return 'role_activated';
 end $$;
-revoke all on function medicalcare_private.claim_role_change_activation(uuid,text,text),medicalcare_private.finish_role_change_activation(uuid,text,text) from public,anon,authenticated;
+-- Keep the existing normal completion gate and add a separate, explicitly
+-- approved recovery that only completes an already-applied provider operation.
+-- No new Auth write, no claim reset, no change to ownership or requested role.
+revoke all on function medicalcare_private.complete_role_change_activation(uuid,text,text,boolean) from public,anon,authenticated,medicalcare_account_operator;
+create function medicalcare_private.finish_role_change_activation(p_request uuid,p_id text,p_role text)
+returns text language sql security definer set search_path=''
+as $$ select medicalcare_private.complete_role_change_activation(p_request,p_id,p_role,false); $$;
+create function medicalcare_private.recover_role_change_activation(p_request uuid,p_id text,p_role text)
+returns text language sql security definer set search_path=''
+as $$ select medicalcare_private.complete_role_change_activation(p_request,p_id,p_role,true); $$;
+revoke all on function medicalcare_private.claim_role_change_activation(uuid,text,text),medicalcare_private.finish_role_change_activation(uuid,text,text),medicalcare_private.recover_role_change_activation(uuid,text,text) from public,anon,authenticated;
+grant execute on function medicalcare_private.recover_role_change_activation(uuid,text,text) to medicalcare_account_operator;
 grant execute on function medicalcare_private.claim_role_change_activation(uuid,text,text),medicalcare_private.finish_role_change_activation(uuid,text,text) to medicalcare_account_operator;
 commit;

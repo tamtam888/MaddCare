@@ -3,7 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {PGlite} from '@electric-sql/pglite';
 import {createPilotAccountAdmin} from '../../server/pilotAccountAdmin.js';
 import {createPilotInviteProvider} from '../../server/pilotInviteProvider.js';
-import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH,ROLE_SIGNOUT_PATH} from '../../server/pilotAccountHttp.js';
+import {createPilotAccountHttp,INVITE_PATH,REVIEW_PATH,ACTIVATE_PATH,PROOF_PATH,ROLE_STAGE_PATH,ROLE_ACTIVATE_PATH,ROLE_REVIEW_PATH,ROLE_SIGNOUT_PATH,ROLE_RECOVER_PATH} from '../../server/pilotAccountHttp.js';
 
 const db=new PGlite();
 const file=name=>readFile(new URL(name,import.meta.url),'utf8');
@@ -502,6 +502,9 @@ try {
   const rolesService=createPilotAccountAdmin({...serviceConfig,enableRoleActivation:true,enableRolePreparation:true,enableRoleReview:true,inviteProvider:provider});
   const roleBody={requestId:request(110),targetId:id(3),requestedRole:'system_admin'};
   const roleHttp=createPilotAccountHttp({enabled:true,enableRoleChanges:true,enableRoleReview:true,allowedOrigin:origin,service:rolesService});
+  const recoveryService=createPilotAccountAdmin({...serviceConfig,enableRoleRecovery:true,enableRoleSignout:true,now:()=>Math.floor(Date.now()/1000)});
+  const recoveryHttp=createPilotAccountHttp({enabled:true,enableRoleRecovery:true,enableRoleSignout:true,allowedOrigin:origin,service:recoveryService});
+  const recover=(authorization,b,handler=recoveryHttp)=>callActivation(ROLE_RECOVER_PATH,authorization,b,handler);
   const callRole=(path,authorization,b,handler=roleHttp)=>callActivation(path,authorization,b,handler);
   const roleStage=(authorization=m,b=roleBody,expectedRole='therapist')=>rolesService.execute({origin,authorization,body:{operation:'stage_role_change',...b,expectedRole}});
   const roleActivate=(authorization=m,b=roleBody,svc=rolesService)=>svc.activateRoleChange({origin,authorization,body:b});
@@ -675,6 +678,25 @@ try {
     assert.deepEqual(await roleActivate(m,b),{state:'reconciliation_required'});
     assert.equal(activationUpdates,before);
     await code(()=>roleStage(m,{...b,requestId:request(115),requestedRole:'system_admin'},'admin'),'FORBIDDEN');
+    // The confirmed provider write can be reconciled even after the normal
+    // claim window, only with a fresh explicit admin approval.
+    await q("update medicalcare_private.account_change_requests set activation_claimed_at=now()-interval '20 minutes' where request_id=$1",[b.requestId]);
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,{targetId:b.targetId,currentRole:'admin'})).json(),
+      {state:'ready_for_recovery',requestId:b.requestId,previousRole:'therapist',requestedRole:'admin'});
+    assert.equal((await recover(m,b,roleHttp)).status,503);
+    assert.equal((await recover(s,b)).status,403);
+    assert.equal((await recover(m,{...b,targetId:id(99)})).status,403);
+    assert.equal((await recover(m,{...b,requestedRole:'system_admin'})).status,403);
+    assert.equal((await recover(m,{...b,targetUid:u})).status,400);
+    await db.exec('set role authenticated');
+    await assert.rejects(q('select medicalcare_private.recover_role_change_activation($1,$2,$3)',[b.requestId,b.targetId,b.requestedRole]),e=>e.code==='42501');
+    await db.exec('reset role');
+    assert.deepEqual(await (await recover(m,b)).json(),{state:'role_activated'});
+    assert.equal(await activeProfile(u),true);
+    assert.equal(activationUpdates,before);
+    assert.equal((await rows('select recovery_completed_at=completed_at as logged from medicalcare_private.account_change_requests where request_id=$1',[b.requestId]))[0].logged,true);
+    assert.deepEqual(await (await recover(m,b)).json(),{state:'already_role_changed'});
+
   });
   await test('lost preparation claim commit freezes the account but never calls the provider',async()=>{
     const {u,b:inv}=await freshCandidate(44);
@@ -686,6 +708,8 @@ try {
     assert.equal(updates,before);
     assert.deepEqual(await prepareRole(m,b),{state:'reconciliation_required'});
     assert.equal(updates,before);
+    assert.equal((await recover(m,b)).status,403);
+    assert.equal(await activeProfile(u),false);
   });
   await test('lost pending metadata reply never repeats the write or activates the profile',async()=>{
     const {u,b:inv}=await freshCandidate(45);
@@ -709,6 +733,41 @@ try {
     assert.equal(await activeProfile(u),false);
     const before=activationUpdates;
     assert.deepEqual(await roleActivate(m,b),{state:'reconciliation_required'});
+    assert.equal(activationUpdates,before);
+    const input={targetId:b.targetId,currentRole:'admin'};
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,input)).json(),{state:'awaiting_recovery_signout',requestId:b.requestId,previousRole:'therapist',requestedRole:'admin'});
+    assert.equal((await recover(m,b)).status,403);
+    const metadata=(await user(u)).app_metadata;
+    const session=sid(230);
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[session,u]);
+    const now=Math.floor(Date.now()/1000);
+    const claims={iss:issuer,aud:'authenticated',role:'authenticated',is_anonymous:false,sub:u,session_id:session,exp:now+900,iat:now,amr:[{method:'password',timestamp:now}],app_metadata:metadata};
+    const token='Bearer '+enc({alg:'HS256'})+'.'+enc(claims)+'.synthetic';
+    allowed.set(token,{id:u,is_anonymous:false,email_confirmed_at:'2026-01-01',app_metadata:metadata});
+    assert.deepEqual(await (await callRole(ROLE_SIGNOUT_PATH,token,{},recoveryHttp)).json(),{state:'role_signout_verified'});
+    assert.equal((await recover(m,b)).status,403);
+    await q('delete from auth.sessions where user_id=$1',[u]);
+    assert.deepEqual(await (await callRole(ROLE_REVIEW_PATH,m,input)).json(),{state:'ready_for_recovery',requestId:b.requestId,previousRole:'therapist',requestedRole:'admin'});
+    await q('update auth.users set raw_app_meta_data=$1 where id=$2',[{...metadata,medicalcare_active:false},u]);
+    assert.equal((await recover(m,b)).status,403);
+    await q('update auth.users set raw_app_meta_data=$1 where id=$2',[metadata,u]);
+    assert.deepEqual(await (await recover(m,b)).json(),{state:'role_activated'});
+    assert.equal(activationUpdates,before);
+    await q('insert into auth.sessions(id,user_id) values($1,$2)',[session,u]);
+    assert.equal((await callRole(ROLE_SIGNOUT_PATH,token,{},recoveryHttp)).status,403);
+  });
+  await test('recovery never changes a completed normal activation or its audit record',async()=>{
+    const {u,b:inv}=await freshCandidate(49);
+    await activate(s,inv);
+    const b={requestId:request(121),targetId:inv.targetId,requestedRole:'system_admin'};
+    await prepareRole(m,b);
+    assert.deepEqual(await roleActivate(m,b),{state:'role_activated'});
+    const before=activationUpdates;
+    const history=await rows('select * from medicalcare_private.account_change_requests where request_id=$1',[b.requestId]);
+    assert.equal(history[0].recovery_completed_at,null);
+    assert.deepEqual(await (await recover(m,b)).json(),{state:'already_role_changed'});
+    assert.deepEqual(await rows('select * from medicalcare_private.account_change_requests where request_id=$1',[b.requestId]),history);
+    assert.equal(await activeProfile(u),true);
     assert.equal(activationUpdates,before);
   });
   console.log(`${count} synthetic invitation-dispatch, readiness and finalization assertions passed.`);

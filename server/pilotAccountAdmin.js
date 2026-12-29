@@ -42,16 +42,16 @@ function currentMetadata(value) {
       value.medicalcare_active !== true) return null;
   return { medicalcare_role: value.medicalcare_role, medicalcare_therapist_id: value.medicalcare_therapist_id, medicalcare_active: true };
 }
-function pendingMetadata(value) {
+function pendingMetadata(value,allowActive=false) {
   if (!value || !validRole(value.medicalcare_role) || !validId(value.medicalcare_therapist_id) ||
-      value.medicalcare_active !== false || !validUuid(value.medicalcare_request_id)) return null;
+      (value.medicalcare_active !== false && !(allowActive&&value.medicalcare_active===true)) || !validUuid(value.medicalcare_request_id)) return null;
   return { medicalcare_role:value.medicalcare_role, medicalcare_therapist_id:value.medicalcare_therapist_id,
-    medicalcare_active:false, medicalcare_request_id:value.medicalcare_request_id };
+    medicalcare_active:value.medicalcare_active, medicalcare_request_id:value.medicalcare_request_id };
 }
 function sameMetadata(a,b) {
   return a && b && a.medicalcare_role === b.medicalcare_role &&
     a.medicalcare_therapist_id === b.medicalcare_therapist_id &&
-    a.medicalcare_request_id === b.medicalcare_request_id;
+    a.medicalcare_active === b.medicalcare_active && a.medicalcare_request_id === b.medicalcare_request_id;
 }
 function decodeClaims(token) {
   require(typeof token === "string" && token.length <= 16384 &&
@@ -64,7 +64,7 @@ function decodeClaims(token) {
 }
 
 export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey, allowedOrigin,
-  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, enableRoleReview = false, enableRoleSignout = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
+  pool, inviteProvider, enableInvites = false, enableActivationReview = false, enableActivation = false, enableRoleActivation = false, enableRolePreparation = false, enableRoleReview = false, enableRoleSignout = false, enableRoleRecovery = false, fetchImpl = globalThis.fetch, now = () => Math.floor(Date.now()/1000) } = {}) {
   // Explicit opt-in plus exact project and origin. Never infer configuration
   // from a browser URL, cookies or the AI proxy's permissive CORS default.
   require(enabled === true,"DISABLED");
@@ -91,7 +91,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
   if(enableRoleActivation)require(inviteProvider?.projectRef===projectRef&&
     typeof inviteProvider.markActive==="function","INVALID_CONFIGURATION");
 
-  async function verify(authorization, pending = false) {
+  async function verify(authorization, pending = false, allowActive = false) {
     require(typeof authorization === "string" && authorization.startsWith("Bearer "), "AUTH_REQUIRED");
     const token = authorization.slice(7);
     const claims = decodeClaims(token);
@@ -116,7 +116,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       if (response.ok) user = await response.json();
     } catch { throw new PilotAdminError("AUTH_UNAVAILABLE"); }
     if (!response.ok) throw new PilotAdminError(response.status === 401 || response.status === 403 ? "AUTH_REQUIRED" : "AUTH_UNAVAILABLE");
-    const extract = pending ? pendingMetadata : currentMetadata;
+    const extract = pending ? value=>pendingMetadata(value,allowActive) : currentMetadata;
     const trusted = extract(user?.app_metadata);
     require(user?.id === claims.sub && user.is_anonymous === false && user.email_confirmed_at &&
       sameMetadata(trusted,extract(claims.app_metadata)), "FORBIDDEN");
@@ -271,7 +271,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
   async function authorizeRoleChangeSignout({origin,authorization}={}){
     require(enableRoleSignout===true,"DISABLED");
     require(origin===allowedOrigin,"FORBIDDEN");
-    const identity=await verify(authorization,true);
+    const identity=await verify(authorization,true,enableRoleRecovery===true);
     return transaction(identity,async client=>{
       const result=await client.query("select medicalcare_private.authorize_role_change_signout() as state");
       require(result.rows?.[0]?.state==="role_signout_verified","INVALID_DATABASE_RESPONSE");
@@ -383,7 +383,7 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
     const result=await transaction(identity,async client=>{
       const response=await client.query("select medicalcare_private.review_directory_role_change($1,$2) as result",[body.targetId,body.currentRole]);
       const value=response.rows?.[0]?.result;
-      require(value&&["not_eligible","awaiting_session_revocation","ready_for_review","reconciliation_required"].includes(value.state),"INVALID_DATABASE_RESPONSE");
+      require(value&&["not_eligible","awaiting_session_revocation","ready_for_review","reconciliation_required","ready_for_recovery","awaiting_recovery_signout"].includes(value.state),"INVALID_DATABASE_RESPONSE");
       if(value.state!=="not_eligible"){
         require(validUuid(value.requestId)&&validRole(value.previousRole)&&validRole(value.requestedRole)&&
           value.previousRole!==value.requestedRole&&[value.previousRole,value.requestedRole].includes(body.currentRole),"INVALID_DATABASE_RESPONSE");
@@ -427,5 +427,18 @@ export function createPilotAccountAdmin({ enabled = false, projectRef, publicKey
       });
     }catch{throw new PilotAdminError("ACTIVATION_RECONCILIATION_REQUIRED");}
   }
-  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,authorizeRoleChangeSignout,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,reviewDirectoryRoleChange,activateRoleChange});
+  async function recoverRoleChange({origin,authorization,body}={}){
+    require(enableRoleRecovery===true,"DISABLED");
+    require(body&&typeof body==="object"&&!Array.isArray(body)&&Object.keys(body).length===3&&
+      ["requestId","targetId","requestedRole"].every(k=>Object.hasOwn(body,k))&&
+      validUuid(body.requestId)&&validId(body.targetId)&&validRole(body.requestedRole),"INVALID_REQUEST");
+    const {requestId,targetId,requestedRole}=body;
+    const identity=await authorize(origin,authorization,{operation:"stage_role_change",targetId,requestedRole});
+    return transaction(identity,async client=>{
+      const result=await client.query("select medicalcare_private.recover_role_change_activation($1,$2,$3) as state",[requestId,targetId,requestedRole]);
+      require(["role_activated","already_role_changed"].includes(result.rows?.[0]?.state),"INVALID_DATABASE_RESPONSE");
+      return result.rows[0].state;
+    });
+  }
+  return Object.freeze({execute,sendInvitation,recordInvitationPasswordProof,authorizeRoleChangeSignout,inspectInvitationActivation,reviewDirectoryInvitation,activateInvitation,stageRoleChange,reviewDirectoryRoleChange,activateRoleChange,recoverRoleChange});
 }

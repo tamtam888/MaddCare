@@ -26,7 +26,7 @@ function copyInvite(therapist) {
 import { useLanguage } from "../i18n/LanguageContext";
 import { syntheticAuth } from "../lib/pilotSession.js";
 import { roleSignoutEnabled } from "../lib/pilotInviteAcceptance";
-import { deactivatePilotAccount, invitePilotAccount, reviewPilotInvitation, activatePilotInvitation, mayDeactivate, mayInvite, mayReview, pilotAccountActionsEnabled, pilotInvitationsEnabled, pilotActivationReviewEnabled, pilotActivationEnabled, stagePilotRoleChange, reviewPilotRoleChange, activatePilotRoleChange, mayChangeRole, mayReviewRole, pilotRoleChangesEnabled, pilotRoleActivationEnabled } from "../lib/pilotAccountActions";
+import { deactivatePilotAccount, invitePilotAccount, reviewPilotInvitation, activatePilotInvitation, mayDeactivate, mayInvite, mayReview, pilotAccountActionsEnabled, pilotInvitationsEnabled, pilotActivationReviewEnabled, pilotActivationEnabled, stagePilotRoleChange, reviewPilotRoleChange, activatePilotRoleChange, mayChangeRole, mayReviewRole, pilotRoleChangesEnabled, pilotRoleActivationEnabled, pilotRoleRecoveryEnabled, recoverPilotRoleChange } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -341,6 +341,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const secureActivation = pilotActivationEnabled() && canViewDirectory;
   const secureRoles = pilotRoleChangesEnabled() && role==="admin";
   const secureRoleActivation = pilotRoleActivationEnabled() && secureRoles;
+  const secureRoleRecovery = pilotRoleRecoveryEnabled() && secureRoles;
   const roleLabel=value=>({therapist:lang==="he"?"מטפל":"Therapist",admin:lang==="he"?"מנהל קליני":"Clinical administrator",system_admin:lang==="he"?"מנהל תפעולי":"System administrator"})[value] || (lang==="he"?"לא מזוהה":"Unknown");
 
   const [items, setItems] = useState([]);
@@ -614,13 +615,14 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     const selected=accountReview;
     const target=items.find(item=>item.idNumber===selected?.targetId&&item.role===selected?.role);
     const changing=selected?.kind==="role";
-    if(accountBusy.current||accountHold||loadFailed||selected?.state!=="ready_for_review"||!selected.requestId||
-      (changing?(!secureRoleActivation||!mayReviewRole({role,therapistId},target)):(!secureActivation||!mayReview({role,therapistId},target))))return;
+    const recovering=changing&&selected?.state==="ready_for_recovery";
+    if(accountBusy.current||accountHold||loadFailed||(!recovering&&selected?.state!=="ready_for_review")||!selected?.requestId||
+      (changing?(!(recovering?secureRoleRecovery:secureRoleActivation)||!mayReviewRole({role,therapistId},target)):(!secureActivation||!mayReview({role,therapistId},target))))return;
     const requestedRole=changing?selected.requestedRole:target.role;
-    if(!window.confirm(lang==="he"?`לאשר הפעלת חשבון בהרשאת ${roleLabel(requestedRole)}?`:`Approve activation as ${roleLabel(requestedRole)}?`))return;
+    if(!window.confirm(recovering?(lang==="he"?`להשלים את שינוי ההרשאה שכבר אומת ל-${roleLabel(requestedRole)}?`:`Complete the verified interrupted change to ${roleLabel(requestedRole)}?`):(lang==="he"?`לאשר הפעלת חשבון בהרשאת ${roleLabel(requestedRole)}?`:`Approve activation as ${roleLabel(requestedRole)}?`)))return;
     accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setAccountReview(null);
     try{
-      const state=changing?await activatePilotRoleChange({requestId:selected.requestId,target,requestedRole}):await activatePilotInvitation({requestId:selected.requestId,target});
+      const state=recovering?await recoverPilotRoleChange({requestId:selected.requestId,target,requestedRole}):changing?await activatePilotRoleChange({requestId:selected.requestId,target,requestedRole}):await activatePilotInvitation({requestId:selected.requestId,target});
       if(!(changing?["role_activated","already_role_changed"]:["activated","already_activated"]).includes(state))throw Error("OUTCOME_UNKNOWN");
       try{
         const list=await getAllTherapists();
@@ -837,11 +839,15 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               awaiting_password_proof:lang==="he"?"ממתין לאימות התחברות בסיסמה.":"Awaiting verified password login.",
               awaiting_session_revocation:lang==="he"?"ממתין לסיום התחברויות קודמות.":"Awaiting session revocation.",
               ready_for_review:lang==="he"?"מוכן לאישור מנהל.":"Ready for administrator approval.",
+              ready_for_recovery:lang==="he"?"השינוי בשרת אומת. אפשר להשלים את הפעולה שנקטעה.":"Provider change verified. Interrupted activation can be completed.",
+              awaiting_recovery_signout:lang==="he"?"השינוי בשרת אומת, אך נדרשת התנתקות לפני השלמה.":"Provider change verified; sign-out required before recovery.",
               reconciliation_required:lang==="he"?"נדרשת בדיקה לפני פעולה נוספת.":"Reconciliation required before another action.",
             })[accountReview.state]}</p>
             {accountReview.kind==="role"&&accountReview.requestedRole&&<p>{lang==="he"?"הרשאה קודמת:":"Previous role:"} {roleLabel(accountReview.previousRole)} | {lang==="he"?"הרשאה מבוקשת:":"Requested role:"} {roleLabel(accountReview.requestedRole)}</p>}
-            {accountReview.kind==="role"&&accountReview.state==="awaiting_session_revocation"&&roleSignoutEnabled(syntheticAuth)&&<p>{lang==="he"?"בקשו מבעל החשבון לבחור באימות והתנתקות לאחר שינוי הרשאה במסך הכניסה. לאחר מכן בדקו שוב את מצב החשבון.":"Ask the account holder to select Verify and sign out after a role change on the sign-in screen. Then check account status again."}</p>}
+            {accountReview.kind==="role"&&(accountReview.state==="awaiting_session_revocation"||(secureRoleRecovery&&accountReview.state==="awaiting_recovery_signout"))&&roleSignoutEnabled(syntheticAuth)&&<p>{lang==="he"?"בקשו מבעל החשבון לבחור באימות והתנתקות לאחר שינוי הרשאה במסך הכניסה. לאחר מכן בדקו שוב את מצב החשבון.":"Ask the account holder to select Verify and sign out after a role change on the sign-in screen. Then check account status again."}</p>}
             {accountReview.state==="reconciliation_required"&&accountReview.requestId&&<p>{lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountReview.requestId}</bdi></p>}
+            {accountReview.kind==="role"&&secureRoleRecovery&&accountReview.state==="ready_for_recovery"&&<button type="button" className="patients-toolbar-button"
+              disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>{lang==="he"?"השלמת שינוי הרשאה":"Complete interrupted role change"}</button>}
             {(accountReview.kind==="role"?secureRoleActivation:secureActivation)&&accountReview.state==="ready_for_review"&&<button type="button" className="patients-toolbar-button"
               disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>
               {accountReview.kind==="role"?(lang==="he"?"אישור הרשאה חדשה":"Approve new role"):(lang==="he"?"אישור הפעלה":"Approve activation")}</button>}

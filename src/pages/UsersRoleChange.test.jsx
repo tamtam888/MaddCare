@@ -107,3 +107,32 @@ it("waiting review directs the account holder to the existing sign-in screen onl
   expect(screen.queryByRole("button",{name:"Approve new role"})).not.toBeInTheDocument();
   expect(fetcher).toHaveBeenCalledTimes(1);
 });
+
+it("recovers only after explicit approval of a verified interrupted change",async()=>{
+  rows[1].active=false;rows[1].role="system_admin";
+  vi.stubEnv("VITE_PILOT_ROLE_RECOVERY_ENABLED","true");
+  fetcher.mockResolvedValueOnce(reply({state:"ready_for_recovery",...details}))
+    .mockImplementationOnce(async()=>{rows[1].active=true;return reply({state:"role_activated"});});
+  mount();fireEvent.click(await screen.findByRole("button",{name:"Check account status"}));
+  expect(screen.queryByRole("button",{name:"Approve new role"})).not.toBeInTheDocument();
+  const recover=await screen.findByRole("button",{name:"Complete interrupted role change"});
+  window.confirm.mockReturnValueOnce(false);fireEvent.click(recover);expect(fetcher).toHaveBeenCalledTimes(1);
+  fireEvent.click(recover);expect(await screen.findByText(/New role activated/)).toBeInTheDocument();
+  expect(fetcher.mock.calls[1][0]).toBe("/api/pilot/accounts/role-change-recover");
+  expect(JSON.parse(fetcher.mock.calls[1][1].body)).toEqual({requestId,targetId:target.idNumber,requestedRole:"system_admin"});
+});
+it("recovery cannot be approved while sessions remain",async()=>{
+  rows[1].active=false;rows[1].role="system_admin";vi.stubEnv("VITE_PILOT_ROLE_RECOVERY_ENABLED","true");
+  fetcher.mockResolvedValueOnce(reply({state:"awaiting_recovery_signout",...details}));
+  mount();fireEvent.click(await screen.findByRole("button",{name:"Check account status"}));
+  expect(await screen.findByText(/sign-out required before recovery/)).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Complete interrupted role change"})).not.toBeInTheDocument();
+});
+
+it("recovery approval requires its independent opt-in",async()=>{
+  rows[1].active=false;rows[1].role="system_admin";vi.stubEnv("VITE_PILOT_ROLE_RECOVERY_ENABLED","false");
+  fetcher.mockResolvedValueOnce(reply({state:"ready_for_recovery",...details}));
+  mount();fireEvent.click(await screen.findByRole("button",{name:"Check account status"}));
+  expect(await screen.findByText(/Interrupted activation can be completed/)).toBeInTheDocument();
+  expect(screen.queryByRole("button",{name:"Complete interrupted role change"})).not.toBeInTheDocument();
+});
