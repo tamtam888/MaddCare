@@ -1,11 +1,17 @@
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { formatDateDMY, formatDateTimeDMY, parseFlexibleDate } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./AttachReports.css";
 import { redactClinicalPayload } from "../../server/aiPrivacy.js";
 
-function AttachReports({
+function AttachReports(props) {
+  // A draft, local patient header and pending AI request belong to one patient.
+  const scope = String(props.patientId ?? props.patient?.idNumber ?? props.patient?.id ?? "").trim();
+  return <PatientScopedReports key={scope} {...props} />;
+}
+
+function PatientScopedReports({
   patient,
   patientId,
   selectedEntries,
@@ -17,6 +23,15 @@ function AttachReports({
   const [aiError, setAiError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiPreview, setAiPreview] = useState(null);
+  const activeRequest = useRef(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeRequest.current?.abort();
+    };
+  }, []);
 
   const [patientHeader, setPatientHeader] = useState("");
   const [reportText, setReportText] = useState("");
@@ -139,18 +154,31 @@ function AttachReports({
     return hasAny ? { goals, exercises } : null;
   };
 
-  const handlePrepareAiReport = () => {
-    if (selectedCount === 0) return;
-    setAiPreview(redactClinicalPayload({
+  const outgoingPayload = redactClinicalPayload({
       visits: selected.map((e, i) => toDeidentifiedVisit(e, i)),
       carePlan: extractCarePlanContext(patient),
       totalHistoryCount: Number(totalHistoryCount || 0),
-    }, { ...patient, patientId }));
+    }, { ...patient, patientId });
+  // Include local visit identity as well as the exact redacted request body.
+  // This context is never sent to the AI service.
+  const reviewContext = JSON.stringify([selected.map(e => e?.id ?? null), outgoingPayload]);
+  const previewIsCurrent = aiPreview?.context === reviewContext;
+
+  useLayoutEffect(() => {
+    return () => activeRequest.current?.abort();
+  }, [reviewContext]);
+
+  const handlePrepareAiReport = () => {
+    if (selectedCount === 0 || isGenerating) return;
+    setAiError("");
+    setAiPreview({ context: reviewContext, payload: outgoingPayload });
   };
 
   const handleGenerateAiReport = async () => {
-    if (selectedCount === 0 || !aiPreview) return;
-    const outgoing = aiPreview;
+    if (selectedCount === 0 || !previewIsCurrent || activeRequest.current) return;
+    const outgoing = aiPreview.payload;
+    const controller = new AbortController();
+    activeRequest.current = controller;
     setAiPreview(null);
 
     setIsGenerating(true);
@@ -161,6 +189,7 @@ function AttachReports({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(outgoing),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
@@ -172,14 +201,23 @@ function AttachReports({
       const nextReportText = String(data?.reportText || data?.text || data?.markdown || "").trim();
       const nextKpi = data?.kpi && typeof data.kpi === "object" ? data.kpi : null;
 
+      if (controller.signal.aborted || !mounted.current) return;
       if (!nextReportText) throw new Error("Empty AI response");
 
       setReportText(nextReportText);
       setKpi(nextKpi);
     } catch {
-      setAiError("Failed to generate AI report. Check server logs and API key.");
+      if (mounted.current && !controller.signal.aborted) {
+        setAiError("Failed to generate AI report. Check server logs and API key.");
+      }
     } finally {
-      setIsGenerating(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        if (mounted.current) {
+          setIsGenerating(false);
+          if (controller.signal.aborted) setAiError(t('reportReviewChanged'));
+        }
+      }
     }
   };
 
@@ -512,17 +550,20 @@ function AttachReports({
         type="button"
         className="reports-pill"
         onClick={handlePrepareAiReport}
-        disabled={selectedCount === 0 || isGenerating || Boolean(aiPreview)}
+        disabled={selectedCount === 0 || isGenerating || previewIsCurrent}
         title={selectedCount === 0 ? t('reportSelectVisitsFirst') : t('reportGenerateFromSelected')}
       >
         {isGenerating ? t('reportGenerating') : t('reportGenerateWithCount').replace('{{count}}', selectedCount)}
       </button>
 
-      {aiPreview && (
+      {aiPreview && !previewIsCurrent && (
+        <p role="status">{t('reportReviewChanged')}</p>
+      )}
+      {previewIsCurrent && (
         <div className="reports-actions-row">
           <label htmlFor="report-ai-privacy-preview">{t('aiOutgoingPreview')}</label>
           <textarea id="report-ai-privacy-preview" className="reports-textarea"
-            readOnly value={JSON.stringify(aiPreview, null, 2)} />
+            readOnly value={JSON.stringify(aiPreview.payload, null, 2)} />
           <p>{t('aiOutgoingReview')}</p>
           <button type="button" className="reports-pill" onClick={handleGenerateAiReport}>{t('aiSendReviewed')}</button>
           <button type="button" className="reports-pill" onClick={() => setAiPreview(null)}>{t('aiCancelSend')}</button>

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent, cleanup, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import AttachReports from "./AttachReports";
 vi.mock("../i18n/LanguageContext",()=>({useLanguage:()=>({t:key=>key,lang:"he"})}));
@@ -20,4 +20,69 @@ it("previews redacted selected clinical content, preserves local header, and sen
   const body=fetchMock.mock.calls[0][1].body;
   expect(body).not.toMatch(/דנה|דוגמה|987654321|fixture@example.invalid|2026-12-01/);
   expect(body).toContain("3 sets");
+});
+
+const syntheticPatient = { firstName: "Synthetic", lastName: "Test", idNumber: "900000001" };
+const visit = (id, summary) => ({ id, type: "visit", summary });
+const generate = () => fireEvent.click(screen.getByRole("button", { name: "reportGenerateWithCount" }));
+const send = () => fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
+
+it("requires fresh approval if the selected visit or its content changes", async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: "Reviewed report" }) });
+  vi.stubGlobal("fetch", fetchMock);
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 2 };
+  const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First visit")]} />);
+  generate();
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "First visit")]} />);
+  expect(screen.queryByRole("button", { name: "aiSendReviewed" })).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("reportReviewChanged");
+  generate();
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "Updated visit")]} />);
+  expect(screen.queryByLabelText("aiOutgoingPreview")).toBeNull();
+  expect(fetchMock).not.toHaveBeenCalled();
+  generate();
+  expect(screen.getByLabelText("aiOutgoingPreview").value).toContain("Updated visit");
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Reviewed report"));
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][1].body).not.toContain("First visit");
+});
+
+it("clears prior patient draft and prevents a late AI response from appearing in another file", async () => {
+  let resolveRequest;
+  const fetchMock = vi.fn(() => new Promise(resolve => { resolveRequest = resolve; }));
+  vi.stubGlobal("fetch", fetchMock);
+  const save = vi.fn();
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 1, onSaveReportEntry: save };
+  const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First visit")]} />);
+  fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
+  fireEvent.change(screen.getByPlaceholderText("reportPlaceholder"), { target: { value: "Old patient draft" } });
+  generate();
+  send();
+  const signal = fetchMock.mock.calls[0][1].signal;
+  rerender(<AttachReports {...props} patient={{ idNumber: "900000002" }} patientId="900000002" selectedEntries={[visit("two", "Second visit")]} />);
+  expect(signal.aborted).toBe(true);
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("");
+  expect(screen.getAllByRole("textbox").map(el => el.value).join(" ")).not.toContain(syntheticPatient.idNumber);
+  await act(async () => resolveRequest({ ok: true, json: async () => ({ reportText: "Late report for first patient" }) }));
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "reportSaveToPatient" }));
+  expect(save).not.toHaveBeenCalled();
+});
+
+it("discards an in-flight report when its visit selection changes", async () => {
+  let resolveRequest;
+  const fetchMock = vi.fn(() => new Promise(resolve => { resolveRequest = resolve; }));
+  vi.stubGlobal("fetch", fetchMock);
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 2 };
+  const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First visit")]} />);
+  generate();
+  send();
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "Second visit")]} />);
+  expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+  await act(async () => resolveRequest({ ok: true, json: async () => ({ reportText: "Obsolete report" }) }));
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("");
+  expect(screen.getByText("reportReviewChanged")).toBeTruthy();
+  generate();
+  expect(screen.getByLabelText("aiOutgoingPreview").value).toContain("Second visit");
 });
