@@ -529,8 +529,7 @@ export function usePatients() {
     const idNumber = trimId(patient?.idNumber);
     if (!idNumber) throw new Error("Missing patient idNumber");
 
-    let medplumId = patient.medplumId || null;
-    medplumId = (await ensureMedplumPatient({ ...patient, medplumId: null })) || medplumId;
+    const medplumId = await ensureMedplumPatient(patient, { refresh: true });
     if (!medplumId) throw new Error("Could not get Medplum ID");
 
     const subjectRef = `Patient/${medplumId}`;
