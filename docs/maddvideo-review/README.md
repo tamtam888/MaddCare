@@ -60,6 +60,19 @@ The database tests use the existing pinned PGlite dependency. They verify atomic
 redemption, expiry cleanup, and denial of direct private-schema access. CI explicitly
 requires these tests after installing the isolated dependency.
 
+The composed integration rehearsal also executes the actual guarded MedicalCare
+RLS candidate, media authorizer and private handoff store together. It uses a
+test-only adapter for Auth and PostgREST, but profile and patient reads execute
+as authenticated SQL under simulated JWT claims. It verifies unrelated
+therapist denial, clinical versus directory-only admin, HE/EN workflow context,
+cross-user and replay rejection, consent withdrawal, share removal and session
+revocation before redemption. This validates the current candidate's SQL
+projection against synthetic data with the existing consent field names. It
+does not verify real PostgREST syntax, the live token gateway, the receiver UI,
+media upload/list/signed URL routes, or concurrent revocation between the final
+authorization check and an actual media operation. Every downstream operation
+must independently authorize at the point of access. No live service was called.
+
 ## Test and rollout plan
 1. Verify backups (MedicalCare and separate MaddVideo storage), Auth account mapping,
    ownerless synthetic rows, and RLS against isolated synthetic users. No live migration

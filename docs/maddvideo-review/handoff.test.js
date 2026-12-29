@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { env } from "node:process";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createHandoff } from "./handoff";
+import { createMediaAuthorizer } from "./mediaAuthorization";
 import { createHandoffStore } from "./handoffStore";
 
 // Reuse the existing pinned isolated PostgreSQL dependency when installed.
@@ -129,5 +130,132 @@ describe.skipIf(!PGlite)("isolated PostgreSQL handoff storage", () => {
     await db.exec("CREATE ROLE handoff_browser; SET ROLE handoff_browser");
     try { await expect(db.query("SELECT * FROM mc_handoff_private.codes")).rejects.toThrow(/permission denied/); }
     finally { await db.exec("RESET ROLE"); }
+  });
+});
+
+// Integration rehearsal: actual candidate RLS + server authorizer + private
+// handoff storage. Only Auth/PostgREST transport is simulated; no external calls.
+describe.skipIf(!PGlite)("MaddVideo handoff with actual isolated MedicalCare RLS", () => {
+  let db, service, authorize;
+  const actors = ["therapist", "therapist", "admin", "system_admin"].map((role, i) => ({
+    role, tid: "10000000" + (i + 1),
+    uid: "00000000-0000-4000-8000-00000000000" + (i + 1),
+    sid: "00000000-0000-4000-9000-00000000000" + (i + 1),
+    token: "synthetic.token.signature" + (i + 1),
+  }));
+  const [a, b, clinical, directory] = actors;
+  const claims = actor => ({medicalcare_therapist_id:actor.tid, medicalcare_role:actor.role, medicalcare_active:true});
+  const header = actor => "Bearer " + actor.token;
+  const fixturePatient = "synthetic-media-a";
+
+  // No fake patient results: execute actual column-specific queries under
+  // authenticated role and simulated JWT claims in a scoped transaction.
+  function createClient(_url, _key, options) {
+    const actor = actors.find(x => header(x) === options.global.headers.Authorization);
+    return {
+      auth: {getUser: async token => {
+        if (!actor || actor.token !== token) return {data:null,error:{code:"invalid"}};
+        const {rows} = await db.query("select id, email_confirmed_at, is_anonymous, raw_app_meta_data as app_metadata from auth.users where id=$1", [actor.uid]);
+        return {data:{user:rows[0]},error:null};
+      }},
+      from(table) {
+        let projection, filter, value;
+        return {
+          select(fields) { projection = fields; return this; },
+          eq(column, v) { filter = column; value = v; return this; },
+          async maybeSingle() {
+            let sql;
+            if (table === "profiles" && projection === "national_id,role,active" && filter === "national_id") {
+              sql = "select national_id,role,active from public.profiles where national_id=$1";
+            } else if (table === "mc_patients" && projection === "id_number,therapist_id,allowed_therapists,video_consent:data->videoConsentGiven,video_consent_date:data->>videoConsentDate" && filter === "id_number") {
+              sql = "select id_number,therapist_id,allowed_therapists,data->'videoConsentGiven' as video_consent,data->>'videoConsentDate' as video_consent_date from public.mc_patients where id_number=$1";
+            } else throw new Error("Unreviewed projection");
+            try {
+              return await db.transaction(async tx => {
+                await tx.exec("set local role authenticated");
+                await tx.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:actor.uid,session_id:actor.sid,app_metadata:claims(actor)})]);
+                const {rows} = await tx.query(sql,[value]);
+                return {data:rows[0] ?? null,error:null};
+              });
+            } catch { return {data:null,error:{code:"query-denied"}}; }
+          },
+        };
+      },
+    };
+  }
+
+  const issue = (actor, patientId=fixturePatient, lang="he", mode="intake") =>
+    service.issue({authorization:header(actor),patientId,lang,mode});
+  const redeem = (actor, code) => service.redeem({authorization:header(actor),code});
+
+  beforeAll(async () => {
+    db = new PGlite();
+    for (const path of ["../rls-review/fixture.sql", "../rls-review/proposed-policy.sql", "./handoff-store.sql"]) {
+      if (path.includes("proposed-policy")) await db.exec("set medicalcare.review_synthetic='1'");
+      await db.exec(await readFile(new URL(path,import.meta.url),"utf8"));
+    }
+    for (const actor of actors) {
+      await db.query("insert into auth.users(id,raw_app_meta_data,email_confirmed_at,is_anonymous) values($1,$2,now(),false)",[actor.uid,claims(actor)]);
+      await db.query("insert into auth.sessions(id,user_id) values($1,$2)",[actor.sid,actor.uid]);
+      await db.query("insert into public.profiles(national_id,role,active,auth_user_id) values($1,$2,true,$3)",[actor.tid,actor.role,actor.uid]);
+    }
+    for (const [id,owner] of [[fixturePatient,a],["synthetic-media-b",b]]) {
+      await db.query("insert into public.mc_patients(id_number,therapist_id,data) values($1,$2,$3)",[id,owner.tid,{idNumber:id,therapistId:owner.tid,allowedTherapists:[],videoConsentGiven:true,videoConsentDate:"2026-01-01T00:00:00Z"}]);
+    }
+    authorize = createMediaAuthorizer({createClient, authUrl:"https://izuowmxsmpaxodookqib.supabase.co",publishableKey:"sb_publishable_fixture",reviewedRls:true});
+    service = createHandoff({authorize,store:createHandoffStore(db),destination,enabled:true});
+  },20000);
+  afterAll(async () => { await db?.close(); });
+
+  it("isolates therapists, permits clinical admin, denies non-clinical admin and forged credentials",async () => {
+    expect((await issue(a)).ok).toBe(true);
+    expect((await issue(b,"synthetic-media-b")).ok).toBe(true);
+    expect((await issue(b)).ok).toBe(false);
+    expect((await issue(clinical)).ok).toBe(true);
+    expect((await issue(directory)).ok).toBe(false);
+    expect((await service.issue({...data,patientId:fixturePatient,authorization:"Bearer synthetic.forged.signature",role:"admin",tid:a.tid})).ok).toBe(false);
+  });
+  it.each([["he","intake"],["en","progress"],["he","exercise"]])("preserves %s %s context without URL identity or replay",async (lang,mode) => {
+    const issued = await issue(a,fixturePatient,lang,mode);
+    expect(issued.ok).toBe(true);
+    expect(issued.url).not.toContain(fixturePatient);
+    const code = codeFrom(issued);
+    expect((await redeem(b,code)).ok).toBe(false);
+    expect((await redeem(clinical,code)).ok).toBe(false);
+    expect(await redeem(a,code)).toEqual({ok:true,patientId:fixturePatient,lang,mode});
+    expect((await redeem(a,code)).ok).toBe(false);
+  });
+  it("rejects outstanding handoff and new capture after actual consent revocation",async () => {
+    const code = codeFrom(await issue(a));
+    await db.query("update public.mc_patients set data=data||'{\"videoConsentGiven\":false,\"videoConsentDate\":null}'::jsonb where id_number=$1",[fixturePatient]);
+    try {
+      expect((await redeem(a,code)).ok).toBe(false);
+      expect((await issue(clinical)).ok).toBe(false);
+      expect((await authorize({authorization:header(a),patientId:fixturePatient,operation:"upload"})).ok).toBe(false);
+    } finally {
+      await db.query("update public.mc_patients set data=data||'{\"videoConsentGiven\":true,\"videoConsentDate\":\"2026-01-01T00:00:00Z\"}'::jsonb where id_number=$1",[fixturePatient]);
+    }
+  });
+  it("requires current sharing and denies redemption after share removal",async () => {
+    await db.query("update public.mc_patients set allowed_therapists=$1,data=jsonb_set(data,'{allowedTherapists}',to_jsonb($1::text[])) where id_number=$2",[[b.tid],fixturePatient]);
+    let code;
+    try {
+      const issued = await issue(b);
+      expect(issued.ok).toBe(true);
+      code = codeFrom(issued);
+    } finally {
+      await db.query("update public.mc_patients set allowed_therapists='{}',data=jsonb_set(data,'{allowedTherapists}','[]') where id_number=$1",[fixturePatient]);
+    }
+    expect((await redeem(b,code)).ok).toBe(false);
+    expect((await issue(b)).ok).toBe(false);
+  });
+  it("rejects a previously issued handoff after server-side session revocation despite simulated stale claims",async () => {
+    const code = codeFrom(await issue(a));
+    await db.query("delete from auth.sessions where id=$1",[a.sid]);
+    try {
+      expect((await redeem(a,code)).ok).toBe(false);
+      expect((await issue(a)).ok).toBe(false);
+      expect((await issue(b,"synthetic-media-b")).ok).toBe(true);
+    } finally { await db.query("insert into auth.sessions(id,user_id) values($1,$2)",[a.sid,a.uid]); }
   });
 });
