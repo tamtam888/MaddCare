@@ -58,6 +58,13 @@ grants, policies, RPCs, storage, extensions, settings and integrations.
 - Back up and validate independent MaddVideo/Medplum data separately if their
   integrations are affected. No current Storage objects in this project does
   not establish that videos or audio elsewhere are backed up.
+- The automated `test-backup-recovery.mjs` rehearses in-memory PostgreSQL
+  archive and restore with synthetic records before and after the candidate
+  RLS change. It checks exact fixture data, ownership, Auth rows, catalog
+  evidence, actual reads and writes by each role, and independence from the
+  source. Restoring a legacy archive also restores its unsafe access, so
+  never expose that archive through a live gateway. This test is not a
+  Supabase CLI export, encrypted backup, or proof of hosted recovery.
 - Stop if a complete backup/restore cannot be verified. Do not apply the
   candidate SQL directly to the existing pilot.
 
