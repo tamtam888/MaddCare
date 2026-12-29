@@ -5,15 +5,17 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import TreatmentPage from "./TreatmentPage.jsx";
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: key => key }) }));
 vi.mock("../components/RecordAudio", async () => {
-  const { useState } = await import("react");
-  return { default: function SyntheticRecorder({ selectedPatient, onSaveTranscription }) {
+  const { useEffect, useState } = await import("react");
+  return { default: function SyntheticRecorder({ selectedPatient, onSaveTranscription, onDraftStateChange }) {
     const [draft, setDraft] = useState("");
+    useEffect(() => { onDraftStateChange?.(Boolean(draft)); }, [draft, onDraftStateChange]);
+    useEffect(() => () => onDraftStateChange?.(false), [onDraftStateChange]);
     return <><input aria-label="Treatment draft" value={draft} onChange={e => setDraft(e.target.value)} />
       <button onClick={() => onSaveTranscription({ patientId: selectedPatient.idNumber, text: draft })}>Save draft</button>
       <button onClick={() => onSaveTranscription({ patientId: "different-id", text: draft })}>Mismatched save</button></>;
   } };
 });
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 const patients = [{ idNumber: "synthetic-a", firstName: "Alpha" }, { idNumber: "synthetic-b", firstName: "Beta" }];
 function Harness({ save }) {
   const navigate = useNavigate();
@@ -45,4 +47,32 @@ it("keeps the patient route open until saving is confirmed and ignores late save
   fireEvent.click(screen.getByText("Switch patient"));
   await act(async () => resolveSave(true));
   expect(screen.getByLabelText("Treatment draft").value).toBe("");
+});
+
+it("warns before changing patients or returning to the file, and preserves a draft on cancellation", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const onDraftStateChange = vi.fn();
+  render(<MemoryRouter initialEntries={["/treatment?patientId=synthetic-a"]}>
+    <TreatmentPage patients={patients} onSaveTranscription={vi.fn()} onDraftStateChange={onDraftStateChange} />
+  </MemoryRouter>);
+  fireEvent.change(screen.getByLabelText("Treatment draft"), { target: { value: "Unsaved synthetic note" } });
+  expect(onDraftStateChange).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "changePatient" }));
+  fireEvent.click(screen.getByRole("button", { name: "backToPatient" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(screen.getByLabelText("Treatment draft").value).toBe("Unsaved synthetic note");
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "changePatient" }));
+  expect(screen.queryByLabelText("Treatment draft")).toBeNull();
+  expect(onDraftStateChange).toHaveBeenLastCalledWith(false);
+});
+
+it("does not show a warning when leaving an empty treatment", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  render(<MemoryRouter initialEntries={["/treatment?patientId=synthetic-a"]}>
+    <TreatmentPage patients={patients} onSaveTranscription={vi.fn()} />
+  </MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: "changePatient" }));
+  expect(confirm).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Treatment draft")).toBeNull();
 });

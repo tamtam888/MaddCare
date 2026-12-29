@@ -153,3 +153,26 @@ it("recovers from microphone permission rejection without losing the typed note"
   fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ text: "Synthetic draft.", audioId: null })));
 });
+
+it("warns on browser unload only while an unsaved draft exists, including a failed save", async () => {
+  const save = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const dirty = vi.fn();
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={save} onDraftStateChange={dirty} />);
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+  expect(unload()).toBe(false);
+  fireEvent.change(screen.getByLabelText("visitSourceText"), { target: { value: "Unsaved synthetic note" } });
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  expect(unload()).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await screen.findByText("visitSaveFailed");
+  expect(unload()).toBe(true);
+  expect(dirty).toHaveBeenLastCalledWith(true);
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await screen.findByText("visitSavedLocally");
+  expect(dirty).toHaveBeenLastCalledWith(false);
+  expect(unload()).toBe(false);
+});

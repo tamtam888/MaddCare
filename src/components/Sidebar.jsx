@@ -33,14 +33,24 @@ function readDisplayNameFallback({ role, therapistId }) {
   return "User";
 }
 
-function Sidebar() {
+function Sidebar({ hasUnsavedTreatment = false }) {
   const navigate = useNavigate();
   const { role, therapistId, isAdmin, setRole, setTherapistId } = useAuthContext();
   const { t, dir } = useLanguage();
 
   const displayName = syntheticAuth ? readDisplayNameFallback({ role, therapistId }) : currentPilotIdentity()?.displayName || "MedicalCare";
 
+  const confirmLeave = () => !hasUnsavedTreatment || window.confirm(t("visitUnsavedConfirm"));
+  const guardNavigation = (event) => {
+    // Capture before React Router handles the link. Opening a separate tab
+    // does not abandon this draft.
+    if (!event.target.closest?.("a[href]") || event.defaultPrevented ||
+        event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (!confirmLeave()) event.preventDefault();
+  };
+
   const handleSignOut = async () => {
+    if (!confirmLeave()) return;
     if (!syntheticAuth) {
       // The session locks synchronously before network sign-out; preserve local clinical data.
       try { await signOutPilot(); } catch { /* logout latch still denies access */ }
@@ -72,7 +82,7 @@ function Sidebar() {
         </div>
       </div>
 
-      <nav className="sidebar-nav">
+      <nav className="sidebar-nav" onClickCapture={guardNavigation}>
         <NavLink to="/dashboard" className={({ isActive }) => "sidebar-link" + (isActive ? " sidebar-link-active" : "")}>
           <span className="sidebar-link-icon"><LayoutDashboard size={18} /></span>
           <span className="sidebar-link-label">{t('dashboard')}</span>

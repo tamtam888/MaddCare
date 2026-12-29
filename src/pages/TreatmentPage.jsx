@@ -1,5 +1,5 @@
 // src/pages/TreatmentPage.jsx
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import RecordAudio from "../components/RecordAudio";
@@ -29,11 +29,18 @@ function getGenderClass(p) {
   return "other";
 }
 
-export default function TreatmentPage({ patients = [], onSaveTranscription }) {
+export default function TreatmentPage({ patients = [], onSaveTranscription, onDraftStateChange }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { t } = useLanguage();
   const [search, setSearch] = useState("");
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const handleDraftState = useCallback((dirty) => {
+    setHasUnsavedDraft(dirty);
+    onDraftStateChange?.(dirty);
+  }, [onDraftStateChange]);
+
+  const confirmLeave = () => !hasUnsavedDraft || window.confirm(t("visitUnsavedConfirm"));
 
   const patientId = String(params.get("patientId") || "").trim();
   const activePatient = useRef(null);
@@ -64,6 +71,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
   };
 
   const clearPatient = () => {
+    if (!confirmLeave()) return;
     setParams({});
   };
 
@@ -163,14 +171,14 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
           <button
             type="button"
             className="patients-toolbar-button"
-            onClick={() => navigate(`/patients/${encodeURIComponent(patientId)}`)}
+            onClick={() => { if (confirmLeave()) navigate(`/patients/${encodeURIComponent(patientId)}`); }}
           >
             {t('backToPatient')}
           </button>
         </div>
       </div>
 
-      <RecordAudio key={patientId} selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
+      <RecordAudio key={patientId} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onDraftStateChange={handleDraftState} />
     </div>
   );
 }

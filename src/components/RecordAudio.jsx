@@ -108,7 +108,7 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
   }
 }
 
-export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
+export default function RecordAudio({ selectedPatient, onSaveTranscription, onDraftStateChange }) {
   const { t, lang } = useLanguage();
   const [recordingPhase, setRecordingPhase] = useState("idle");
   const recordingPhaseRef = useRef("idle");
@@ -127,6 +127,24 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   const [aiPreview, setAiPreview] = useState(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [dictationLang, setDictationLang] = useState(() => lang === "he" ? "he-IL" : "en-US");
+
+  // Report only a boolean to navigation controls; no clinical content leaves this component.
+  const hasUnsavedDraft = Boolean(transcription.trim() || audioId || reviewDraft ||
+    aiPreview !== null || isRecording || isDictating || isImproving || isSaving);
+  useEffect(() => {
+    onDraftStateChange?.(hasUnsavedDraft);
+  }, [hasUnsavedDraft, onDraftStateChange]);
+  useEffect(() => () => onDraftStateChange?.(false), [onDraftStateChange]);
+  useEffect(() => {
+    if (!hasUnsavedDraft) return;
+    const warnBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [hasUnsavedDraft]);
+
 
   const mediaRecorderRef = useRef(null);
   const mountedRef = useRef(false);
@@ -594,6 +612,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
         </div>
       )}
 
+      {hasUnsavedDraft && <p className="privacy-inline-notice">{t("visitUnsavedNotice")}</p>}
       <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
     </div>
   );

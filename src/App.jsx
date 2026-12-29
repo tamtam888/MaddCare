@@ -149,6 +149,7 @@ function ClinicalApp() {
   const location = useLocation();
   const loggedIn = isLoggedIn();
   const [privacyAccepted, setPrivacyAccepted] = useState(() => isPrivacyAccepted());
+  const [hasUnsavedTreatment, setHasUnsavedTreatment] = useState(false);
 
   const patientsState = usePatients();
   const { patients } = patientsState;
@@ -281,7 +282,7 @@ function ClinicalApp() {
     <LanguageProvider>
     {trialExpired && <TrialExpired />}
     <div className="app-shell">
-      {loggedIn && !isLoginRoute ? <Sidebar /> : null}
+      {loggedIn && !isLoginRoute ? <Sidebar hasUnsavedTreatment={hasUnsavedTreatment} /> : null}
 
       <div className="app-main-area">
         {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} quarantinedCount={patientsState.quarantinedCount} />}
@@ -391,6 +392,7 @@ function ClinicalApp() {
                     <TreatmentPage
                       patients={patientsState.patients}
                       onSaveTranscription={handleSaveTranscriptionFromTreatment}
+                      onDraftStateChange={setHasUnsavedTreatment}
                     />
                   }
                 />
