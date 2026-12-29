@@ -110,7 +110,9 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
 
 export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
   const { t, lang } = useLanguage();
-  const [isRecording, setIsRecording] = useState(false);
+  const [recordingPhase, setRecordingPhase] = useState("idle");
+  const recordingPhaseRef = useRef("idle");
+  const isRecording = recordingPhase !== "idle";
   const [isDictating, setIsDictating] = useState(false);
   const [isImproving, setIsImproving] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -181,20 +183,28 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     setIsDictating(false);
   };
 
-  const handleStartRecording = async () => {
-    if (!selectedPatient || isRecording) return;
+  const updateRecordingPhase = (phase) => {
+    recordingPhaseRef.current = phase;
+    if (mountedRef.current) setRecordingPhase(phase);
+  };
 
+  const handleStartRecording = async () => {
+    if (!selectedPatient || recordingPhaseRef.current !== "idle") return;
+
+    updateRecordingPhase("requesting");
+    setStatusMessage(t("recordRequestingMic"));
     stopDictationIfRunning();
+    let stream;
 
     try {
       const writer = captureAudioWriter(patientKey);
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mountedRef.current || !writer.isCurrent()) {
         stream.getTracks().forEach(track => track.stop());
+        updateRecordingPhase("idle");
         return;
       }
       const audioChunks = [];
-
       const mimeType = pickMimeType();
       const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
 
@@ -203,80 +213,77 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
       };
 
       recorder.onstop = async () => {
-        const blob = new Blob(audioChunks, {
-          type: recorder.mimeType || "audio/webm",
-        });
-        audioChunks.length = 0;
-
-        if (!blob || blob.size < 1024) {
-          console.error("Recorded blob is empty/small:", blob?.size, blob?.type);
-          setStatusMessage("Recording failed — audio was empty. Please try again.");
-          return;
-        }
-
-        const id =
-          crypto?.randomUUID?.() ?? `a_${Date.now()}_${Math.random().toString(16).slice(2)}`;
-
+        updateRecordingPhase("saving");
+        if (mountedRef.current && writer.isCurrent()) setStatusMessage(t("recordSavingAudio"));
+        // Release the microphone immediately, but keep the save controls
+        // locked until the original patient-scoped IndexedDB write completes.
+        recorder.stream.getTracks().forEach(track => track.stop());
         try {
+          const blob = new Blob(audioChunks, {
+            type: recorder.mimeType || "audio/webm",
+          });
+          audioChunks.length = 0;
+          if (blob.size < 1024) {
+            if (mountedRef.current && writer.isCurrent()) setStatusMessage(t("recordEmpty"));
+            return;
+          }
+
+          const id = safeUuid();
           await writer.save(id, blob);
+          if (!mountedRef.current || !writer.isCurrent()) return;
+
+          if (audioPreviewUrlRef.current) {
+            try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
+          }
+          const url = URL.createObjectURL(blob);
+          audioPreviewUrlRef.current = url;
+          setAudioId(id);
+          setAudioURL(url);
+          setStatusMessage(t("recordStored"));
         } catch {
           if (mountedRef.current && writer.isCurrent()) setStatusMessage(t("audioSaveFailed"));
-          return;
+        } finally {
+          if (mediaRecorderRef.current === recorder) {
+            mediaRecorderRef.current = null;
+            updateRecordingPhase("idle");
+          }
         }
-        if (!mountedRef.current || !writer.isCurrent()) return;
-
-        if (audioPreviewUrlRef.current) {
-          try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
-          audioPreviewUrlRef.current = "";
-        }
-
-        const url = URL.createObjectURL(blob);
-        audioPreviewUrlRef.current = url;
-
-        setAudioId(id);
-        setAudioURL(url);
-        setStatusMessage(`Recording saved (${Math.round(blob.size / 1024)} KB).`);
       };
 
       mediaRecorderRef.current = recorder;
       recorder.start();
-
-      setIsRecording(true);
-      setStatusMessage("Recording in progress...");
-    } catch (error) {
-      console.error("Microphone error:", error);
-      alert("Could not access microphone. Please allow microphone permissions and try again.");
-      setStatusMessage("Microphone access failed.");
+      updateRecordingPhase("recording");
+      setStatusMessage(t("recordInProgress"));
+    } catch {
+      stream?.getTracks().forEach(track => track.stop());
+      mediaRecorderRef.current = null;
+      updateRecordingPhase("idle");
+      if (mountedRef.current) setStatusMessage(t("recordMicFailed"));
     }
   };
 
   const handleStopRecording = () => {
     const rec = mediaRecorderRef.current;
-    if (!rec) return;
-
-    try {
-      try { rec.requestData(); } catch { /* ignore */ }
-
-      setTimeout(() => {
-        try { rec.stop(); } catch { /* ignore */ }
-        try { rec.stream.getTracks().forEach((t) => t.stop()); } catch { /* ignore */ }
-        mediaRecorderRef.current = null;
-        setIsRecording(false);
-      }, 200);
-    } catch {
+    if (!rec || recordingPhaseRef.current !== "recording") return;
+    updateRecordingPhase("saving");
+    setStatusMessage(t("recordSavingAudio"));
+    try { rec.stop(); }
+    catch {
+      rec.stream.getTracks().forEach(track => track.stop());
       mediaRecorderRef.current = null;
-      setIsRecording(false);
+      updateRecordingPhase("idle");
+      if (mountedRef.current) setStatusMessage(t("audioSaveFailed"));
     }
   };
 
   const handleToggleDictation = () => {
-    if (!canUseSpeechRecognition || !selectedPatient) return;
+    if (!canUseSpeechRecognition || !selectedPatient || recordingPhaseRef.current !== "idle") return;
 
     if (isDictating) {
       dictationWantedRef.current = false;
       try { recognitionRef.current?.stop(); } catch { /* ignore */ }
       setIsDictating(false);
-      setStatusMessage("Dictation stopped.");
+      setStatusMessage(t("dictationStopped"));
       return;
     }
 
@@ -302,7 +309,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
       console.error("SpeechRecognition error:", event?.error);
       dictationWantedRef.current = false;
       setIsDictating(false);
-      setStatusMessage(`Dictation error${event?.error ? `: ${event.error}` : ". Please try again."}`);
+      setStatusMessage(t("dictationFailed"));
     };
 
     recognition.onend = () => {
@@ -324,18 +331,18 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     try {
       recognition.start();
       setIsDictating(true);
-      setStatusMessage(`Dictation in progress (${dictationLang === "he-IL" ? "Hebrew" : "English"})...`);
+      setStatusMessage(t("dictationInProgress"));
     } catch (e) {
       console.error("SpeechRecognition start failed:", e);
       dictationWantedRef.current = false;
       setIsDictating(false);
-      setStatusMessage("Could not start dictation. Please try again.");
+      setStatusMessage(t("dictationFailed"));
     }
   };
 
   const handlePrepareAi = () => {
     const source = (transcription || "").trim();
-    if (!source || isImproving || isRecording || isDictating || reviewDraft) return;
+    if (!source || isImproving || recordingPhaseRef.current !== "idle" || isDictating || reviewDraft) return;
     setAiPreview(redactClinicalText(source, selectedPatient));
   };
 
@@ -346,7 +353,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     setAiPreview(null);
 
     setIsImproving(true);
-    setStatusMessage("Improving with AI...");
+    setStatusMessage(t("visitImproving"));
 
     try {
       // Cancel any in-flight request before starting a new one
@@ -358,7 +365,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
       let kind = "ai";
       try {
         improvedText = await improveTranscriptionViaServer(outgoing, { signal: controller.signal });
-        setStatusMessage("Improved with AI.");
+        setStatusMessage(t("recordAiReady"));
       } catch (err) {
         // User navigated away or timed out — clear quietly
         if (err.name === "AbortError") {
@@ -375,43 +382,44 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           );
           kind = "local";
           improvedText = improveTranscriptionLocal(source);
-          setStatusMessage("AI not configured — add VITE_AI_SERVER_URL in Vercel and redeploy.");
+          setStatusMessage(t("recordAiLocalFallback"));
         } else {
           // Server URL was found but the request failed (CORS, 5xx, network error, etc.)
           console.error("[AI] Request failed:", err.name, "|", err.message);
           kind = "local";
           improvedText = improveTranscriptionLocal(source);
-          setStatusMessage(`AI request failed (${err.message}) — text formatted locally.`);
+          setStatusMessage(t("recordAiLocalFallback"));
         }
       }
 
       if (!controller.signal.aborted) setReviewDraft({ source, text: improvedText, kind, approved: false });
     } catch (error) {
       console.error("[AI] Unexpected error in handleImprove:", error);
-      setStatusMessage("Improve failed. Please try again.");
+      setStatusMessage(t("recordAiFailed"));
     } finally {
       setIsImproving(false);
     }
   };
 
   const handleClear = async () => {
+    if (recordingPhaseRef.current !== "idle") return;
     if (audioId) {
       try { if (!await deleteAudioBlob(audioId, patientKey)) { setStatusMessage(t("localMediaOperationFailed")); return; } }
       catch { setStatusMessage(t("localMediaOperationFailed")); return; }
     }
     resetDraftUIOnly();
-    setStatusMessage("Cleared.");
+    setStatusMessage(t("recordCleared"));
   };
 
   const handleSave = async () => {
-    if (!selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || isRecording || isDictating || saveInProgressRef.current) return;
+    if (!selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || recordingPhaseRef.current !== "idle" || isDictating || saveInProgressRef.current) return;
     if (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim())) return;
 
     const text = (reviewDraft ? reviewDraft.text : transcription).trim();
     const hasAudio = Boolean(audioId);
 
     if (!text && !hasAudio) {
-      alert("Nothing to save. Please record audio or add transcription text.");
+      setStatusMessage(t("recordNothingToSave"));
       return;
     }
 
@@ -451,25 +459,27 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     ? `${selectedPatient.firstName || ""} ${selectedPatient.lastName || ""} (ID ${
         selectedPatient.idNumber || ""
       })`
-    : "No patient selected";
+    : t("recordNoPatient");
 
   return (
     <div className="record-audio-container">
       <div className="record-header">
-        <h3 className="record-title">Record & transcription</h3>
+        <h3 className="record-title">{t("recordTitle")}</h3>
         <p className="record-subtitle">
-          Recording for: <span className="record-patient">{patientLabel}</span>
+          {t("recordFor")}: <span className="record-patient">{patientLabel}</span>
         </p>
       </div>
 
       <div className="record-controls-row">
         <button
           type="button"
-          className={`record-btn record-btn-main ${isRecording ? "record-btn-active" : ""}`}
-          onClick={isRecording ? handleStopRecording : handleStartRecording}
-          disabled={isSaving || !selectedPatient || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
+          className={`record-btn record-btn-main ${recordingPhase === "recording" ? "record-btn-active" : ""}`}
+          onClick={recordingPhase === "recording" ? handleStopRecording : handleStartRecording}
+          disabled={isSaving || !selectedPatient || isImproving || recordingPhase === "requesting" || recordingPhase === "saving" || (Boolean(reviewDraft) || aiPreview !== null)}
         >
-          {isRecording ? "Stop audio recording" : "Start audio recording"}
+          {t(recordingPhase === "requesting" ? "recordRequestingMic" :
+            recordingPhase === "saving" ? "recordSavingAudio" :
+            recordingPhase === "recording" ? "recordStop" : "recordStart")}
         </button>
 
         <button
@@ -477,9 +487,9 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           className={`record-btn record-btn-secondary ${isDictating ? "record-btn-active" : ""}`}
           onClick={handleToggleDictation}
           disabled={isSaving || !selectedPatient || !canUseSpeechRecognition || isRecording || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
-          title={isRecording ? "Stop recording to start dictation" : ""}
+          title={isRecording ? t("recordStopBeforeDictation") : ""}
         >
-          {isDictating ? "Stop dictation" : "Start dictation"}
+          {t(isDictating ? "dictationStop" : "dictationStart")}
         </button>
 
         <button
@@ -487,11 +497,12 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           className="record-btn record-btn-secondary"
           onClick={() => setDictationLang((l) => (l === "en-US" ? "he-IL" : "en-US"))}
           disabled={isSaving || isDictating || !canUseSpeechRecognition || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
-          title="Switch dictation language"
+          title={t("switchDictLang")}
         >
           {dictationLang === "he-IL" ? "עב → EN" : "EN → עב"}
         </button>
       </div>
+      {!canUseSpeechRecognition && <p className="privacy-inline-notice">{t("dictationUnavailable")}</p>}
 
       <div className="transcription-block">
         <div className="transcription-header">
@@ -503,14 +514,15 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
           className="transcription-textarea"
           readOnly={isSaving || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
           value={transcription}
-          placeholder="Type or edit the session transcription here."
+          placeholder={t("phTranscription")}
+          dir="auto"
           onChange={(e) => setTranscription(e.target.value)}
         />
 
         {aiPreview !== null && (
           <div className="record-draft-review">
             <label className="details-label" htmlFor="record-ai-privacy-preview">{t('aiOutgoingPreview')}</label>
-            <textarea id="record-ai-privacy-preview" className="transcription-textarea"
+            <textarea id="record-ai-privacy-preview" dir="auto" className="transcription-textarea"
               value={aiPreview} onChange={(e) => setAiPreview(redactClinicalText(e.target.value, selectedPatient))} />
             <p>{t('aiOutgoingReview')}</p>
             <button type="button" className="record-footer-btn record-ai-btn"
@@ -527,6 +539,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
             </label>
             <textarea
               id="record-review-draft"
+              dir="auto"
               className="transcription-textarea"
               value={reviewDraft.text}
               readOnly={isSaving}
@@ -581,9 +594,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
         </div>
       )}
 
-      {statusMessage ? (
-        <div className="record-status-line">{statusMessage}</div>
-      ) : null}
+      <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
     </div>
   );
 }

@@ -1,15 +1,17 @@
 // @vitest-environment jsdom
-import { render, screen, fireEvent, waitFor, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordAudio from "./RecordAudio";
+import { captureAudioWriter } from "../utils/audioStorage";
 
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: (key) => key, lang: "en" }) }));
-vi.mock("../utils/audioStorage", () => ({ captureAudioWriter: () => ({ save: vi.fn(), isCurrent: () => true }), deleteAudioBlob: vi.fn() }));
+vi.mock("../utils/audioStorage", () => ({ captureAudioWriter: vi.fn(() => ({ save: vi.fn(), isCurrent: () => true })), deleteAudioBlob: vi.fn() }));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe("visit draft review", () => {
@@ -89,4 +91,65 @@ it("sends only a reviewed redacted note and keeps the original local", async () 
   const outgoing=JSON.parse(fetchMock.mock.calls[0][1].body).text;
   expect(outgoing).not.toMatch(/דנה|דוגמה|987654321/);
   expect(source.value).toBe(original);
+});
+
+it("locks visit saving from microphone permission until the recording is durably stored", async () => {
+  let grantMic;
+  let finishWrite;
+  const saveAudio = vi.fn(() => new Promise(resolve => { finishWrite = resolve; }));
+  captureAudioWriter.mockReturnValueOnce({ save: saveAudio, isCurrent: () => true });
+  const track = { stop: vi.fn() };
+  const stream = { getTracks: () => [track] };
+  const getUserMedia = vi.fn(() => new Promise(resolve => { grantMic = resolve; }));
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  class SyntheticRecorder {
+    static isTypeSupported() { return true; }
+    constructor(mediaStream) { this.stream = mediaStream; this.mimeType = "audio/webm"; }
+    start() {}
+    stop() {
+      this.ondataavailable({ data: new Blob(["x".repeat(2048)]) });
+      this.onstop();
+    }
+  }
+  vi.stubGlobal("MediaRecorder", SyntheticRecorder);
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:synthetic", revokeObjectURL: vi.fn() });
+  const save = vi.fn().mockResolvedValue(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={save} />);
+  fireEvent.change(screen.getByLabelText("visitSourceText"), { target: { value: "Synthetic note with recording." } });
+  const saveButton = screen.getByRole("button", { name: "visitSaveNote" });
+  fireEvent.click(screen.getByRole("button", { name: "recordStart" }));
+  expect(saveButton.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "recordRequestingMic" }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "recordRequestingMic" }));
+  expect(getUserMedia).toHaveBeenCalledTimes(1);
+  await act(async () => grantMic(stream));
+  fireEvent.click(screen.getByRole("button", { name: "recordStop" }));
+  expect(saveAudio).toHaveBeenCalledTimes(1);
+  expect(track.stop).toHaveBeenCalled();
+  expect(saveButton.disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "recordSavingAudio" }).disabled).toBe(true);
+  expect(screen.getByRole("button", { name: "visitImproveAi" }).disabled).toBe(true);
+  expect(save).not.toHaveBeenCalled();
+  await act(async () => finishWrite());
+  expect(screen.getByRole("status").textContent).toBe("recordStored");
+  expect(saveButton.disabled).toBe(false);
+  fireEvent.click(saveButton);
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    audioId: saveAudio.mock.calls[0][0], text: "Synthetic note with recording.",
+  })));
+});
+
+it("recovers from microphone permission rejection without losing the typed note", async () => {
+  const getUserMedia = vi.fn().mockRejectedValue(new Error("Permission denied"));
+  vi.stubGlobal("navigator", { mediaDevices: { getUserMedia } });
+  const save = vi.fn().mockResolvedValue(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={save} />);
+  const source = screen.getByLabelText("visitSourceText");
+  fireEvent.change(source, { target: { value: "Synthetic draft." } });
+  fireEvent.click(screen.getByRole("button", { name: "recordStart" }));
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("recordMicFailed"));
+  expect(source.value).toBe("Synthetic draft.");
+  expect(screen.getByRole("button", { name: "recordStart" }).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ text: "Synthetic draft.", audioId: null })));
 });
