@@ -70,19 +70,36 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe("verified account media access", () => {
   it("isolates identical audio IDs, preserves A on B deletion and preserves late recording in A", async () => {
-    await saveAudioBlob("same", new Blob(["A"]));
-    const writer = captureAudioWriter();
+    await saveAudioBlob("same", new Blob(["A"]), "synthetic-patient");
+    const writer = captureAudioWriter("synthetic-patient");
     fixture.identity = B;
-    expect(await loadAudioBlob("same")).toBeNull();
-    await deleteAudioBlob("same");
-    await saveAudioBlob("same", new Blob(["B"]));
+    expect(await loadAudioBlob("same", "synthetic-patient")).toBeNull();
+    await deleteAudioBlob("same", "synthetic-patient");
+    await saveAudioBlob("same", new Blob(["B"]), "synthetic-patient");
     expect(writer.isCurrent()).toBe(false);
     await writer.save("late", new Blob(["late A"]));
-    expect(await loadAudioBlob("late")).toBeNull();
-    expect(await (await loadAudioBlob("same")).text()).toBe("B");
+    expect(await loadAudioBlob("late", "synthetic-patient")).toBeNull();
+    expect(await (await loadAudioBlob("same", "synthetic-patient")).text()).toBe("B");
     fixture.identity = A;
-    expect(await (await loadAudioBlob("same")).text()).toBe("A");
-    expect(await (await loadAudioBlob("late")).text()).toBe("late A");
+    expect(await (await loadAudioBlob("same", "synthetic-patient")).text()).toBe("A");
+    expect(await (await loadAudioBlob("late", "synthetic-patient")).text()).toBe("late A");
+  });
+  it("binds audio to one patient even within the same account, preserving older unlinked bytes", async () => {
+    await saveAudioBlob("a", new Blob(["A"]), "patient-a");
+    expect(await loadAudioBlob("a", "patient-b")).toBeNull();
+    expect(await deleteAudioBlob("a", "patient-b")).toBe(false);
+    await expect(saveAudioBlob("a", new Blob(["B"]), "patient-b")).rejects.toThrow("link requires review");
+    await expect(loadAudioBlob("a")).rejects.toThrow("patient key required");
+    expect(await (await loadAudioBlob("a", "patient-a")).text()).toBe("A");
+    const scopedStore = [...db.databases.values()][0].get("audio");
+    const old = new Blob(["old unlinked"]);
+    scopedStore.set("old", old);
+    expect(await loadAudioBlob("old","patient-a")).toBeNull();
+    expect(await deleteAudioBlob("old","patient-a")).toBe(false);
+    await expect(saveAudioBlob("old", new Blob(["new"]), "patient-a")).rejects.toThrow("link requires review");
+    expect(scopedStore.get("old")).toBe(old);
+    expect(await deleteAudioBlob("a","patient-a")).toBe(true);
+    expect(await loadAudioBlob("a","patient-a")).toBeNull();
   });
   it("does not disclose or remove documents held by a different account", async () => {
     const a = await addDocument("same-patient", new File(["A"], "a.pdf", { type: "application/pdf" }));
@@ -98,9 +115,9 @@ describe("verified account media access", () => {
     expect(await getDocumentBlob(b.id, "same-patient")).toBeNull();
   });
   it("blocks pending audio and document reads when identity changes", async () => {
-    await saveAudioBlob("a", new Blob(["A"]));
+    await saveAudioBlob("a", new Blob(["A"]), "synthetic-patient");
     const doc = await addDocument("p", new File(["A"], "a.pdf"));
-    const audioRead = loadAudioBlob("a");
+    const audioRead = loadAudioBlob("a", "synthetic-patient");
     const documentRead = getDocumentBlob(doc.id, "p");
     fixture.identity = B;
     await expect(audioRead).rejects.toThrow("session changed");
@@ -119,27 +136,27 @@ describe("verified account media access", () => {
     expect(await (await getDocumentBlob(b.id, "patient-b")).text()).toBe("B");
   });
   it("does not allow old responses or recorder previews after returning to the same account", async () => {
-    await saveAudioBlob("a", new Blob(["A"]));
+    await saveAudioBlob("a", new Blob(["A"]), "synthetic-patient");
     const doc = await addDocument("p", new File(["A"], "a.pdf"));
-    const writer = captureAudioWriter();
-    const pending = [loadAudioBlob("a"), getDocumentBlob(doc.id, "p")];
+    const writer = captureAudioWriter("synthetic-patient");
+    const pending = [loadAudioBlob("a", "synthetic-patient"), getDocumentBlob(doc.id, "p")];
     fixture.epoch++; fixture.identity = null;
     fixture.epoch++; fixture.identity = A;
     for (const read of pending) await expect(read).rejects.toThrow("session changed");
     expect(writer.isCurrent()).toBe(false);
     await writer.save("late", new Blob(["recoverable"]));
-    expect(await (await loadAudioBlob("late")).text()).toBe("recoverable");
+    expect(await (await loadAudioBlob("late", "synthetic-patient")).text()).toBe("recoverable");
     expect(await (await getDocumentBlob(doc.id, "p")).text()).toBe("A");
   });
   it("does not open legacy media or inherit it after role or account reassignment", async () => {
     const legacy = new Blob(["legacy"]);
     db.databases.set("medicalcare-db", new Map([["audio", new Map([["legacy", legacy]])]]));
-    expect(await loadAudioBlob("legacy")).toBeNull();
-    await saveAudioBlob("a", new Blob(["A"]));
+    expect(await loadAudioBlob("legacy", "synthetic-patient")).toBeNull();
+    await saveAudioBlob("a", new Blob(["A"]), "synthetic-patient");
     await addDocument("p", new File(["A"], "a.pdf"));
     for (const identity of [{ ...A, isAdmin: true }, { ...A, userId: "synthetic-new" }]) {
       fixture.identity = identity;
-      expect(await loadAudioBlob("a")).toBeNull();
+      expect(await loadAudioBlob("a", "synthetic-patient")).toBeNull();
       expect(await listDocuments("p")).toEqual([]);
     }
     expect(db.databases.get("medicalcare-db").get("audio").get("legacy")).toBe(legacy);
@@ -147,11 +164,11 @@ describe("verified account media access", () => {
   });
   it("fails closed without a verified session before opening a database", async () => {
     fixture.identity = null;
-    await expect(loadAudioBlob("a")).rejects.toThrow("Verified local media session required");
-    await expect(saveAudioBlob("a", new Blob(["A"]))).rejects.toThrow("Verified local media session required");
+    await expect(loadAudioBlob("a", "synthetic-patient")).rejects.toThrow("Verified local media session required");
+    await expect(saveAudioBlob("a", new Blob(["A"]), "synthetic-patient")).rejects.toThrow("Verified local media session required");
     await expect(listDocuments("p")).rejects.toThrow("Verified local media session required");
     await expect(deleteDocument("d", "p")).rejects.toThrow("Verified local media session required");
-    expect(() => captureAudioWriter()).toThrow("Verified local media session required");
+    expect(() => captureAudioWriter("synthetic-patient")).toThrow("Verified local media session required");
     expect(db.open).not.toHaveBeenCalled();
   });
 });

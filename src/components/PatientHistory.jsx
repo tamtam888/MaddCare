@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import "./PatientHistory.css";
 import { loadAudioBlob } from "../utils/audioStorage";
+import { requirePatientMediaAccess } from "../utils/sharedPatientMediaAccess";
+import { captureLocalMediaScope } from "../utils/localMediaScope";
 import { formatDateDMY, toISODateInput, fromISODateInput } from "../utils/dateFormat";
 import { capitalizeSentences } from "../utils/textFormatters";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -137,7 +139,7 @@ function asAudioIdMaybe(value) {
   return s;
 }
 
-function AudioFromId({ audioId }) {
+function PatientAudio({ audioId, patientKey, therapistId, directUrl }) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
   const { t } = useLanguage();
@@ -149,10 +151,16 @@ function AudioFromId({ audioId }) {
     async function run() {
       setError("");
       setSrc("");
-      if (!audioId) return;
+      if (!audioId && !directUrl) return;
 
       try {
-        const blob = await loadAudioBlob(audioId);
+        const scope = captureLocalMediaScope();
+        await requirePatientMediaAccess({idNumber:patientKey, therapistId});
+        scope.assertCurrent();
+        if (cancelled) return;
+        if (directUrl) { setSrc(directUrl); return; }
+        const blob = await loadAudioBlob(audioId, patientKey);
+        scope.assertCurrent();
         if (cancelled) return;
         if (!blob) {
           setError(t('audioFileNotFound'));
@@ -172,7 +180,7 @@ function AudioFromId({ audioId }) {
       cancelled = true;
       if (revokeUrl) URL.revokeObjectURL(revokeUrl);
     };
-  }, [audioId, t]);
+  }, [audioId, patientKey, therapistId, directUrl, t]);
 
   if (error) return <div className="history-summary history-summary-audio-only">{error}</div>;
   if (!src) return null;
@@ -436,7 +444,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
 
                   {directUrl ? (
                     <div className="history-audio">
-                      <audio controls preload="metadata" src={directUrl} />
+                      <PatientAudio key={JSON.stringify([patient?.idNumber || patient?.id, directUrl])} directUrl={directUrl} patientKey={String(patient?.idNumber || patient?.id || "").trim()} therapistId={patient?.therapistId} />
                       {!entry?.summary && (
                         <div className="history-summary history-summary-audio-only">
                           {t('audioOnlyVisit')}
@@ -445,7 +453,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     </div>
                   ) : effectiveAudioId ? (
                     <div className="history-audio">
-                      <AudioFromId audioId={effectiveAudioId} />
+                      <PatientAudio key={JSON.stringify([patient?.idNumber || patient?.id, effectiveAudioId])} audioId={effectiveAudioId} patientKey={String(patient?.idNumber || patient?.id || "").trim()} therapistId={patient?.therapistId} />
                       {!entry?.summary && (
                         <div className="history-summary history-summary-audio-only">
                           {t('audioOnlyVisit')}

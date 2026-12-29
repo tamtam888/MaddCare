@@ -130,7 +130,7 @@ function blobToDataUrl(blob) {
   });
 }
 
-async function resolveAudioAttachment(audioValue) {
+async function resolveAudioAttachment(audioValue, patientKey) {
   if (!audioValue) return null;
 
   const direct = extractAudioAttachmentFromDataUrl(audioValue);
@@ -140,7 +140,7 @@ async function resolveAudioAttachment(audioValue) {
   if (!idCandidate) return null;
 
   try {
-    const blob = await loadAudioBlob(idCandidate);
+    const blob = await loadAudioBlob(idCandidate, patientKey);
     if (!blob) return null;
 
     const dataUrl = await blobToDataUrl(blob);

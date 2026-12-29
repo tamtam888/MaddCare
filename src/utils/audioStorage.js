@@ -26,36 +26,61 @@ function closeQuietly(db) {
   } catch { /* Optional operation failed; retain existing fallback. */ }
 }
 
-async function saveInScope(scope, audioId, blob) {
+function requirePatientKey(patientKey) {
+  if (typeof patientKey !== "string" || !patientKey.trim()) throw new Error("Audio patient key required");
+  return patientKey.trim();
+}
+
+function linkedTo(record, patientKey) {
+  return record?.format === "patient-audio-v1" &&
+    record.patientKey === patientKey && record.blob instanceof Blob;
+}
+
+// Use the existing store and key. Legacy bare blobs are not overwritten or
+// automatically linked; they remain recoverable through the reviewed procedure.
+async function saveInScope(scope, audioId, blob, patientKey) {
+  if (typeof audioId !== "string" || !audioId.trim() || !(blob instanceof Blob)) throw new Error("Invalid local audio");
   const db = await openDB(scope);
   try {
     await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).put(blob, audioId);
+      const store = tx.objectStore(STORE_NAME);
+      let conflict = false;
+      const req = store.get(audioId);
+      req.onsuccess = () => {
+        if (req.result !== undefined && !linkedTo(req.result, patientKey)) {
+          conflict = true;
+          tx.abort();
+          return;
+        }
+        store.put({format:"patient-audio-v1", patientKey, blob}, audioId);
+      };
       tx.oncomplete = () => resolve();
-      tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local audio write failed"));
+      tx.onabort = tx.onerror = () => reject(new Error(conflict ? "Audio link requires review" : "Local audio write failed"));
     });
   } finally {
     closeQuietly(db);
   }
 }
 
-export async function saveAudioBlob(audioId, blob) {
+export async function saveAudioBlob(audioId, blob, patientKey) {
   const scope = captureLocalMediaScope();
-  await saveInScope(scope, audioId, blob);
+  const key = requirePatientKey(patientKey);
+  await saveInScope(scope, audioId, blob, key);
   scope.assertCurrent();
 }
 
-// Capture a write-only capability before the microphone starts. Finishing a
-// recording during logout keeps its bytes in the original account, never the
-// next account. The caller must not publish a preview after session change.
-export function captureAudioWriter() {
+// Capture the original account AND patient before requesting the microphone.
+// Late completion preserves the bytes there, never under a different patient.
+export function captureAudioWriter(patientKey) {
   const scope = captureLocalMediaScope();
-  return { save: (audioId, blob) => saveInScope(scope, audioId, blob), isCurrent: scope.isCurrent };
+  const key = requirePatientKey(patientKey);
+  return { save: (audioId, blob) => saveInScope(scope, audioId, blob, key), isCurrent: scope.isCurrent };
 }
 
-export async function loadAudioBlob(audioId) {
+export async function loadAudioBlob(audioId, patientKey) {
   const scope = captureLocalMediaScope();
+  const key = requirePatientKey(patientKey);
   const db = await openDB(scope);
   try {
     scope.assertCurrent();
@@ -63,7 +88,7 @@ export async function loadAudioBlob(audioId) {
       const tx = db.transaction(STORE_NAME, "readonly");
       const req = tx.objectStore(STORE_NAME).get(audioId);
       let value = null;
-      req.onsuccess = () => { value = req.result || null; };
+      req.onsuccess = () => { value = linkedTo(req.result, key) ? req.result.blob : null; };
       tx.oncomplete = () => resolve(value);
       tx.onabort = tx.onerror = () => reject(tx.error || req.error || new Error("Local audio read failed"));
     });
@@ -74,18 +99,28 @@ export async function loadAudioBlob(audioId) {
   }
 }
 
-export async function deleteAudioBlob(audioId) {
+export async function deleteAudioBlob(audioId, patientKey) {
   const scope = captureLocalMediaScope();
+  const key = requirePatientKey(patientKey);
   const db = await openDB(scope);
   try {
     scope.assertCurrent();
-    await new Promise((resolve, reject) => {
+    const removed = await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, "readwrite");
-      tx.objectStore(STORE_NAME).delete(audioId);
-      tx.oncomplete = () => resolve();
+      const store = tx.objectStore(STORE_NAME);
+      let deleted = false;
+      const req = store.get(audioId);
+      req.onsuccess = () => {
+        if (!scope.isCurrent()) { tx.abort(); return; }
+        if (!linkedTo(req.result, key)) return;
+        store.delete(audioId);
+        deleted = true;
+      };
+      tx.oncomplete = () => resolve(deleted);
       tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local audio deletion failed"));
     });
     scope.assertCurrent();
+    return removed;
   } finally {
     closeQuietly(db);
   }

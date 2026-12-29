@@ -7,7 +7,7 @@ import PatientHistory from "../components/PatientHistory.jsx";
 import CarePlanSection from "../components/CarePlanSection.jsx";
 import { idbGet, idbSet, loadPatientsFromLocalStorage, safeWriteLocalBackup } from "../utils/patientLocalStorage.js";
 import { loadPatientsFromSupabase, deletePatientFromSupabase, upsertPatientBatch } from "../utils/patientCloudService.js";
-import { ensureMedplumPatient } from "../utils/patientMedplumService.js";
+import { createIfMissing, ensureMedplumPatient } from "../utils/patientMedplumService.js";
 import { medplum } from "../medplumClient";
 
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: key => key, lang: "en" }) }));
@@ -823,6 +823,24 @@ describe("cross-device absence safeguards (synthetic data only)", () => {
     expect(result.current.patients.map(p => p.idNumber)).toEqual([beta.idNumber]);
   });
 
+  it("does not send a patient history after reconciliation removes the patient during external sync", async () => {
+    const shared = {...alpha,therapistId:"other-owner",allowedTherapists:["test-owner"],
+      history:[{id:"synthetic-visit",summary:"Synthetic history"}]};
+    durableCache([], [shared,beta]);
+    loadPatientsFromSupabase.mockResolvedValue([shared,beta]);
+    const { result } = await renderReadyPatients();
+    const pending = deferred();
+    ensureMedplumPatient.mockImplementationOnce(()=>pending.promise);
+    let sync;
+    act(()=>{sync=result.current.handleSyncPatientToMedplum(shared.idNumber);});
+    expect(ensureMedplumPatient).toHaveBeenCalledTimes(1);
+    loadPatientsFromSupabase.mockResolvedValue([beta]);
+    await act(async()=>{window.dispatchEvent(new Event("focus"));});
+    await waitFor(()=>expect(result.current.patients.map(p=>p.idNumber)).toEqual([beta.idNumber]));
+    await act(async()=>{pending.resolve("synthetic-remote");await sync;});
+    expect(createIfMissing).not.toHaveBeenCalled();
+    expect(result.current.quarantinedCount).toBe(1);
+  });
   it("keeps a differing remote copy quarantined, rather than replacing the recovery copy", async () => {
     const records = durableCache([{ revision: "held", base: alpha, patient: alpha, cloudMissing: true, recoveryOnly: true }], [beta]);
     loadPatientsFromSupabase.mockResolvedValue([{ ...alpha, phone: "555-0199" }, beta]);

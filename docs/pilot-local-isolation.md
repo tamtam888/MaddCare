@@ -99,3 +99,34 @@ These checks are not proof of current cloud patient membership, nor do they
 prevent direct same-origin IndexedDB access or encrypt files. Patient key
 collisions, per-patient audio association, share revocation, legacy media
 recovery and storage encryption require additional review before rollout.
+
+
+## Patient-scoped recordings and shared-access follow-up
+
+New local audio entries store a patient key alongside the Blob in the existing
+account database (no new database or IndexedDB schema version). Recording
+captures that patient before starting the microphone; normal read, delete,
+and write paths check the key, including the encrypted-review adapter and
+Medplum attachment lookup. Another patient cannot read, overwrite or delete
+the same recording ID. Existing bare blobs are retained unchanged but are
+not automatically attributed or played through this new path: review and
+recover their associations from verified backups before rollout.
+
+For the normal patient-history playback flow, shared-patient audio requires
+a fresh minimal Supabase read of the current patient ID, owner, sharing list
+and RLS access; an unavailable service or offline state blocks opening shared
+audio, while eligible locally owned records and clinical admin preserve their
+existing offline behavior. This gate also runs before shared patient full-sync
+and visit-sync entry, and before audio upload. The existing reconciliation
+timer checks visible shared patients roughly once per minute while online;
+once the patient is removed from the active snapshot, later high-level
+Medplum sync steps are blocked and the patient UI is unmounted. A previously
+sent request or already downloaded/played audio cannot be recalled.
+
+This is application-level protection for normal paths. Local ownership is
+derived from the current patient snapshot, not authoritative proof of
+ownership changes while offline. External legacy inline/URL audio has no
+new local Blob binding; it is subject to the history playback gate, but server
+URL access/security context must be verified separately. Document shared
+access, actual MaddVideo/Medplum gateway policies, browser storage encryption
+and legacy recovery remain rollout gates. No provider or active DB was used.

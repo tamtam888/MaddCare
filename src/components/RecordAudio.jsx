@@ -138,7 +138,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
 
   const patientKey = useMemo(() => {
     if (!selectedPatient) return null;
-    return selectedPatient.idNumber || selectedPatient.id || selectedPatient.identifier || null;
+    return String(selectedPatient.idNumber || selectedPatient.id || "").trim() || null;
   }, [selectedPatient]);
 
   useEffect(() => {
@@ -187,7 +187,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
     stopDictationIfRunning();
 
     try {
-      const writer = captureAudioWriter();
+      const writer = captureAudioWriter(patientKey);
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       if (!mountedRef.current || !writer.isCurrent()) {
         stream.getTracks().forEach(track => track.stop());
@@ -396,7 +396,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription }) {
 
   const handleClear = async () => {
     if (audioId) {
-      try { await deleteAudioBlob(audioId); }
+      try { if (!await deleteAudioBlob(audioId, patientKey)) { setStatusMessage(t("localMediaOperationFailed")); return; } }
       catch { setStatusMessage(t("localMediaOperationFailed")); return; }
     }
     resetDraftUIOnly();

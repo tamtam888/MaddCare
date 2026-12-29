@@ -14,6 +14,7 @@ import { safeUuid, normalizePatientPreserve, mergePatients, cleanUpdate } from "
 import { KV_PATIENTS, loadPatientsFromLocalStorage, safeWriteLocalBackup, idbGet, idbSet } from "../utils/patientLocalStorage.js";
 
 import { APP_IDENTIFIER_SYSTEM, createIfMissing, ensureMedplumPatient, resolveAudioAttachment, carePlanItemToCarePlan, upsertPlayableMedia } from "../utils/patientMedplumService.js";
+import { requirePatientMediaAccess } from "../utils/sharedPatientMediaAccess";
 import { getCurrentIdentity, filterPatientsByIdentity, patientJournalKey } from "../utils/patientIdentity.js";
 
 import { loadPatientsFromSupabase, deletePatientFromSupabase } from "../utils/patientCloudService.js";
@@ -245,6 +246,7 @@ export function usePatients() {
     let loadingCloud = false;
     let needsReconciliation = true;
     let connectionGeneration = 0;
+    let lastAccessProbe = 0;
     activeRef.current = true;
 
     function overlayPending(records) {
@@ -328,6 +330,7 @@ export function usePatients() {
       if (cancelled || !loaded || loadingCloud || !localCacheReady.current || !journalReady.current || !isSupabaseConfigured || !onlineRef.current) return;
       if (!identity.therapistId || identity.therapistId === "local-therapist" || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
       loadingCloud = true;
+      lastAccessProbe = Date.now();
       needsReconciliation = true;
       pauseCloudSync();
       const connectionVersion = connectionGeneration;
@@ -453,7 +456,13 @@ export function usePatients() {
       pauseCloudSync();
     };
     const retryTimer = setInterval(() => {
-      if ((needsReconciliation || reconciliationRequested.current) && onlineRef.current) loadFromCloudAndMerge();
+      // Recheck shared rows even when no edit is pending; a revoked share
+      // removes the patient from the active view using existing quarantine.
+      const sharedDue = !identity.isAdmin && Date.now() - lastAccessProbe >= 60000 &&
+        document.visibilityState !== "hidden" &&
+        getPatients().some(p => p.therapistId !== identity.therapistId &&
+          Array.isArray(p.allowedTherapists) && p.allowedTherapists.includes(identity.therapistId));
+      if ((needsReconciliation || reconciliationRequested.current || sharedDue) && onlineRef.current) loadFromCloudAndMerge();
     }, 15000);
     const onFocus = () => {
       if (document.visibilityState !== "hidden" && onlineRef.current) {
@@ -475,7 +484,7 @@ export function usePatients() {
       document.removeEventListener("visibilitychange", onFocus);
     };
   }, [clearCloudQueue, cloudQueueRef, identity, journalKey, cacheKey, backupScope, onlineRef, pauseCloudSync,
-    persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, waitForCloudIdle, backupSnapshot]);
+    persistPatients, refreshDailyBackup, resumeCloudSync, sendAfterSave, setPatients, getPatients, waitForCloudIdle, backupSnapshot]);
 
   const selectedPatientFullName = selectedPatient
     ? [selectedPatient.firstName, selectedPatient.lastName].filter(Boolean).join(" ")
@@ -523,13 +532,16 @@ export function usePatients() {
   const patientEpoch = id => patientEpochs.current.get(id) || 0;
   const invalidatePatient = id => patientEpochs.current.set(id, patientEpoch(id) + 1);
 
-  async function syncOnePatientToMedplum(patient) {
+  async function syncOnePatientToMedplum(patient, assertCurrent) {
     if (!hasMedplumSession()) throw new Error("No Medplum session");
 
     const idNumber = trimId(patient?.idNumber);
     if (!idNumber) throw new Error("Missing patient idNumber");
 
+    if (!syntheticAuth) await requirePatientMediaAccess(patient);
+    assertCurrent();
     const medplumId = await ensureMedplumPatient(patient, { refresh: true });
+    assertCurrent();
     if (!medplumId) throw new Error("Could not get Medplum ID");
 
     const subjectRef = `Patient/${medplumId}`;
@@ -547,11 +559,15 @@ export function usePatients() {
         { system: APP_IDENTIFIER_SYSTEM, value: dedupeKey },
       ];
 
+      assertCurrent();
       await createIfMissing("Observation", APP_IDENTIFIER_SYSTEM, dedupeKey, baseObservation);
+      assertCurrent();
 
       const audioValue = item?.audioData || item?.audioId || "";
-      const attachment = await resolveAudioAttachment(audioValue);
+      const attachment = await resolveAudioAttachment(audioValue, idNumber);
       if (attachment?.data) {
+        if (!syntheticAuth) await requirePatientMediaAccess(patient);
+        assertCurrent();
         const mediaKey = `${idNumber}:media:${itemId}`;
         try {
           await upsertPlayableMedia(
@@ -580,6 +596,7 @@ export function usePatients() {
         { system: APP_IDENTIFIER_SYSTEM, value: dedupeKey },
       ];
 
+      assertCurrent();
       await createIfMissing("DiagnosticReport", APP_IDENTIFIER_SYSTEM, dedupeKey, dr);
     }
 
@@ -595,6 +612,7 @@ export function usePatients() {
       carePlan.subject = { reference: subjectRef };
       carePlan.identifier = [{ system: APP_IDENTIFIER_SYSTEM, value: dedupeKey }];
 
+      assertCurrent();
       await createIfMissing("CarePlan", APP_IDENTIFIER_SYSTEM, dedupeKey, carePlan);
     }
 
@@ -609,7 +627,9 @@ export function usePatients() {
     const epoch = patientEpoch(id);
     const stillCurrent = () => {
       const current = findPatientById(id);
-      return activeRef.current && patientEpoch(id) === epoch && current?.id === patient.id;
+      return activeRef.current && patientJournalKey(getCurrentIdentity()) === journalKey &&
+        patientEpoch(id) === epoch && Boolean(current) && current.id === patient.id &&
+        filterPatientsByIdentity([current], identity.therapistId, identity.isAdmin).length === 1;
     };
     if (!stillCurrent()) return "skipped";
     medplumSyncInFlight.current.add(id);
@@ -622,7 +642,9 @@ export function usePatients() {
     };
     try {
       patch({ medplumSyncStatus: "syncing" });
-      const medplumId = await syncOnePatientToMedplum(patient);
+      const medplumId = await syncOnePatientToMedplum(patient, () => {
+        if (!stillCurrent()) throw new Error("Patient sync access changed");
+      });
       return patch({ medplumId, medplumSyncedAt: new Date().toISOString(), medplumSyncStatus: "ok" })
         ? "ok" : "skipped";
     } catch (error) {
@@ -1051,7 +1073,18 @@ export function usePatients() {
     // Sync separately from the locally confirmed save; a network delay must not block the visit workflow.
     void (async () => {
       try {
+        const assertCurrent = () => {
+          const current = findPatientById(trimmedId);
+          if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey ||
+              !current || current.id !== updatedPatientRef.id ||
+              !filterPatientsByIdentity([current], identity.therapistId, identity.isAdmin).length) {
+            throw new Error("Patient sync access changed");
+          }
+        };
+        if (!syntheticAuth) await requirePatientMediaAccess(updatedPatientRef);
+        assertCurrent();
         const medplumId = await ensureMedplumPatient(updatedPatientRef);
+        assertCurrent();
         if (!medplumId) return;
 
         const subjectRef = `Patient/${medplumId}`;
@@ -1069,8 +1102,11 @@ export function usePatients() {
 
         await createIfMissing("Observation", APP_IDENTIFIER_SYSTEM, historyKey, observation);
 
-        const attachment = await resolveAudioAttachment(cleanAudio);
+        assertCurrent();
+        const attachment = await resolveAudioAttachment(cleanAudio, trimmedId);
         if (attachment?.data) {
+          if (!syntheticAuth) await requirePatientMediaAccess(updatedPatientRef);
+          assertCurrent();
           const mediaKey = `${trimmedId}:media:${newHistoryItemRef.id}`;
           try {
             await upsertPlayableMedia(subjectRef, mediaKey, attachment.contentType || "audio/webm", attachment.data, now);

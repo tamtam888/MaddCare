@@ -44,25 +44,40 @@ test("audio isolates identical IDs and preserves bytes through account changes",
   const result = await page.evaluate(async () => {
     const { audio, switchTo } = window.mediaFixture;
     switchTo("A");
-    await audio.saveAudioBlob("shared-fixture-id", new Blob(["synthetic A"]));
-    const writer = audio.captureAudioWriter();
-    const pendingRead = audio.loadAudioBlob("shared-fixture-id").then(() => false, () => true);
+    await audio.saveAudioBlob("shared-fixture-id", new Blob(["synthetic A"]), "synthetic-patient");
+    const writer = audio.captureAudioWriter("synthetic-patient");
+    const pendingRead = audio.loadAudioBlob("shared-fixture-id", "synthetic-patient").then(() => false, () => true);
     switchTo("B");
     const staleReadBlocked = await pendingRead;
-    const bBefore = await audio.loadAudioBlob("shared-fixture-id");
-    await audio.deleteAudioBlob("shared-fixture-id");
-    await audio.saveAudioBlob("shared-fixture-id", new Blob(["synthetic B"]));
+    const bBefore = await audio.loadAudioBlob("shared-fixture-id", "synthetic-patient");
+    await audio.deleteAudioBlob("shared-fixture-id", "synthetic-patient");
+    await audio.saveAudioBlob("shared-fixture-id", new Blob(["synthetic B"]), "synthetic-patient");
     await writer.save("completed-after-logout", new Blob(["synthetic delayed A"]));
-    const bDelayed = await audio.loadAudioBlob("completed-after-logout");
-    const bOwn = await (await audio.loadAudioBlob("shared-fixture-id")).text();
+    const bDelayed = await audio.loadAudioBlob("completed-after-logout", "synthetic-patient");
+    const bOwn = await (await audio.loadAudioBlob("shared-fixture-id", "synthetic-patient")).text();
     switchTo("A");
     return { staleReadBlocked, bBefore, bDelayed, bOwn,
-      aOwn: await (await audio.loadAudioBlob("shared-fixture-id")).text(),
-      aDelayed: await (await audio.loadAudioBlob("completed-after-logout")).text(),
+      aOwn: await (await audio.loadAudioBlob("shared-fixture-id", "synthetic-patient")).text(),
+      aDelayed: await (await audio.loadAudioBlob("completed-after-logout", "synthetic-patient")).text(),
     };
   });
   expect(result).toEqual({ staleReadBlocked: true, bBefore: null, bDelayed: null,
     bOwn: "synthetic B", aOwn: "synthetic A", aDelayed: "synthetic delayed A" });
+});
+
+test("audio IDs cannot be read, removed or overwritten from another patient in the same account", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const {audio,switchTo}=window.mediaFixture;
+    switchTo("A");
+    await audio.saveAudioBlob("same-id",new Blob(["patient A"]),"patient-a");
+    const wrong=await audio.loadAudioBlob("same-id","patient-b");
+    const removed=await audio.deleteAudioBlob("same-id","patient-b");
+    const overwrite=await audio.saveAudioBlob("same-id",new Blob(["patient B"]),"patient-b").then(()=>false,()=>true);
+    const missing=await audio.loadAudioBlob("same-id").then(()=>false,()=>true);
+    const original=await (await audio.loadAudioBlob("same-id","patient-a")).text();
+    return {wrong,removed,overwrite,missing,original};
+  });
+  expect(result).toEqual({wrong:null,removed:false,overwrite:true,missing:true,original:"patient A"});
 });
 
 test("documents isolate list, blob reads and deletes even for the same patient ID", async ({ page }) => {
@@ -96,12 +111,12 @@ test("document patient keys and same-account re-login reject stale reads", async
     switchTo("A");
     const a = await docs.addDocument("patient-a", new File(["A"], "a.pdf", { type:"application/pdf" }));
     const b = await docs.addDocument("patient-b", new File(["B"], "b.pdf", { type:"application/pdf" }));
-    await audio.saveAudioBlob("a", new Blob(["audio A"]));
+    await audio.saveAudioBlob("a", new Blob(["audio A"]), "synthetic-patient");
     const wrongRead = await docs.getDocumentBlob(a.id, "patient-b");
     const wrongDelete = await docs.deleteDocument(a.id, "patient-b");
     const noKey = await docs.getDocumentBlob(a.id).then(()=>false,()=>true);
-    const writer = audio.captureAudioWriter();
-    const pending = Promise.allSettled([docs.getDocumentBlob(a.id,"patient-a"),audio.loadAudioBlob("a")]);
+    const writer = audio.captureAudioWriter("synthetic-patient");
+    const pending = Promise.allSettled([docs.getDocumentBlob(a.id,"patient-a"),audio.loadAudioBlob("a", "synthetic-patient")]);
     switchTo(null); switchTo("A");
     const stale = (await pending).map(result => result.status);
     const current = writer.isCurrent();
@@ -111,7 +126,7 @@ test("document patient keys and same-account re-login reject stale reads", async
     const removed = await docs.getDocumentBlob(a.id,"patient-a");
     const other = await (await docs.getDocumentBlob(b.id,"patient-b")).text();
     return {wrongRead,wrongDelete,noKey,stale,current,original,correctDelete,removed,other,
-      late:await (await audio.loadAudioBlob("late")).text()};
+      late:await (await audio.loadAudioBlob("late", "synthetic-patient")).text()};
   });
   expect(result).toEqual({wrongRead:null,wrongDelete:false,noKey:true,stale:["rejected","rejected"],current:false,
     original:"A",correctDelete:true,removed:null,other:"B",late:"late"});
@@ -121,18 +136,18 @@ test("role changes and account reassignment cannot inherit media; forged flags a
   const result = await page.evaluate(async () => {
     const { audio, docs, switchTo } = window.mediaFixture;
     switchTo("A");
-    await audio.saveAudioBlob("a", new Blob(["synthetic"]));
+    await audio.saveAudioBlob("a", new Blob(["synthetic"]), "synthetic-patient");
     await docs.addDocument("p", new File(["synthetic"], "a.pdf", { type: "application/pdf" }));
     const results = [];
     for (const target of ["admin", "reassigned"]) {
       switchTo(target);
-      results.push([await audio.loadAudioBlob("a"), await docs.listDocuments("p")]);
+      results.push([await audio.loadAudioBlob("a", "synthetic-patient"), await docs.listDocuments("p")]);
     }
     switchTo(null);
     localStorage.setItem("mc_logged_in", "1");
     localStorage.setItem("mc_role", "admin");
     localStorage.setItem("mc_therapistId", "100000001");
-    const denied = await Promise.allSettled([audio.loadAudioBlob("a"), docs.listDocuments("p"), audio.saveAudioBlob("x", new Blob(["synthetic"]))]);
+    const denied = await Promise.allSettled([audio.loadAudioBlob("a", "synthetic-patient"), docs.listDocuments("p"), audio.saveAudioBlob("x", new Blob(["synthetic"]), "synthetic-patient")]);
     return { results, denied: denied.map(r => r.status) };
   });
   expect(result).toEqual({ results: [[null, []], [null, []]], denied: ["rejected", "rejected", "rejected"] });
@@ -153,7 +168,7 @@ test("legacy audio is quarantined without deleting it", async ({ page }) => {
       tx.oncomplete = resolve; tx.onerror = reject;
     });
     switchTo("A");
-    const scoped = await audio.loadAudioBlob("legacy");
+    const scoped = await audio.loadAudioBlob("legacy", "synthetic-patient");
     const old = await new Promise((resolve, reject) => {
       const req = db.transaction("audio").objectStore("audio").get("legacy");
       req.onsuccess = () => resolve(req.result); req.onerror = reject;
@@ -187,7 +202,7 @@ test("encrypted review archive survives page closure and denies offline or switc
   const saved = await page.evaluate(async () => {
     const { recovery, request, switchTo, audio, docs } = window.recoveryFixture;
     switchTo("A");
-    await audio.saveAudioBlob("audio-A", new Blob(["synthetic audio"], { type: "audio/webm" }));
+    await audio.saveAudioBlob("audio-A", new Blob(["synthetic audio"], { type: "audio/webm" }), "synthetic-patient");
     await docs.addDocument("synthetic-medplum", new File(["synthetic document"], "private.pdf", { type: "application/pdf" }));
     const patient = { idNumber: "synthetic-patient", therapistId: "100000001", medplumId: "synthetic-medplum",
       firstName: "Synthetic original", history: [{ id: "history-A", audioId: "audio-A" }] };
@@ -195,7 +210,7 @@ test("encrypted review archive survives page closure and denies offline or switc
       checkpoint: { version: 1, scope: request().scope, current: { day: "2026-12-27",
         patients: [patient], pending: { version: 1, entries: [] } }, previous: null },
       listDocuments: docs.listDocuments,
-      readMedia: (type, id, patientKey) => type === "audio" ? audio.loadAudioBlob(id) : docs.getDocumentBlob(id, patientKey),
+      readMedia: (type, id, patientKey) => type === "audio" ? audio.loadAudioBlob(id, patientKey) : docs.getDocumentBlob(id, patientKey),
     });
   });
   expect(saved).toMatchObject({ verified: true, fileCount: 2 });
