@@ -2,10 +2,11 @@
 import { render, screen, fireEvent, waitFor, cleanup, act } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import RecordAudio from "./RecordAudio";
-import { captureAudioWriter } from "../utils/audioStorage";
+import { captureAudioWriter, loadAudioBlob } from "../utils/audioStorage";
+import { createVisitDraftCache } from "../utils/visitDraftCache.js";
 
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: (key) => key, lang: "en" }) }));
-vi.mock("../utils/audioStorage", () => ({ captureAudioWriter: vi.fn(() => ({ save: vi.fn(), isCurrent: () => true })), deleteAudioBlob: vi.fn() }));
+vi.mock("../utils/audioStorage", () => ({ captureAudioWriter: vi.fn(() => ({ save: vi.fn(), isCurrent: () => true })), deleteAudioBlob: vi.fn(), loadAudioBlob: vi.fn() }));
 
 afterEach(() => {
   cleanup();
@@ -175,4 +176,66 @@ it("warns on browser unload only while an unsaved draft exists, including a fail
   await screen.findByText("visitSavedLocally");
   expect(dirty).toHaveBeenLastCalledWith(false);
   expect(unload()).toBe(false);
+});
+
+it("recovers a reviewed draft after navigation for the same patient, requires approval again, and clears after save", async () => {
+  vi.stubEnv("VITE_AI_SERVER_URL", "https://example.invalid");
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ text: "Synthetic review." }) }));
+  const cache = createVisitDraftCache(() => "fixture-account");
+  const save = vi.fn().mockResolvedValue(true);
+  const props = { selectedPatient: { idNumber: "synthetic-a" }, onSaveTranscription: save, draftCache: cache };
+  const first = render(<RecordAudio {...props} />);
+  fireEvent.change(screen.getByLabelText("visitSourceText"), { target: { value: "Synthetic source A." } });
+  fireEvent.click(screen.getByRole("button", { name: "visitImproveAi" }));
+  fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
+  await screen.findByLabelText("visitAiDraft");
+  fireEvent.click(screen.getByRole("checkbox"));
+  first.unmount();
+  const other = render(<RecordAudio {...props} selectedPatient={{ idNumber: "synthetic-b" }} />);
+  expect(screen.getByLabelText("visitSourceText").value).toBe("");
+  other.unmount();
+  const second = render(<RecordAudio {...props} />);
+  expect(screen.getByLabelText("visitSourceText").value).toBe("Synthetic source A.");
+  expect(screen.getByLabelText("visitAiDraft").value).toBe("Synthetic review.");
+  expect(screen.getByRole("checkbox").checked).toBe(false);
+  expect(screen.getByRole("button", { name: "visitSaveNote" }).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await screen.findByText("visitSavedLocally");
+  second.unmount();
+  render(<RecordAudio {...props} />);
+  expect(screen.getByLabelText("visitSourceText").value).toBe("");
+});
+
+it("restores an already stored recording only after checking patient-scoped audio", async () => {
+  const cache = createVisitDraftCache(() => "fixture-account");
+  cache.claim(JSON.stringify(["synthetic-a", "synthetic-a"])).write({
+    source: "Fixture", audioId: "fixture-audio", entryId: "fixture-entry", reviewDraft: null,
+  });
+  let resolve;
+  loadAudioBlob.mockReturnValueOnce(new Promise(r => { resolve = r; }));
+  vi.stubGlobal("URL", { createObjectURL: () => "blob:synthetic", revokeObjectURL: vi.fn() });
+  const save = vi.fn().mockResolvedValue(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic-a" }} draftCache={cache} onSaveTranscription={save} />);
+  expect(loadAudioBlob).toHaveBeenCalledWith("fixture-audio", "synthetic-a");
+  const button = screen.getByRole("button", { name: "visitSaveNote" });
+  expect(button.disabled).toBe(true);
+  await act(async () => resolve(new Blob(["synthetic"])));
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioId: "fixture-audio", entryId: "fixture-entry" })));
+});
+
+it("does not attach missing recovered audio and preserves the recovered text", async () => {
+  const cache = createVisitDraftCache(() => "fixture-account");
+  cache.claim(JSON.stringify(["synthetic-a", "synthetic-a"])).write({
+    source: "Fixture text", audioId: "missing-audio", entryId: "fixture-entry", reviewDraft: null,
+  });
+  loadAudioBlob.mockResolvedValueOnce(null);
+  const save = vi.fn().mockResolvedValue(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic-a" }} draftCache={cache} onSaveTranscription={save} />);
+  await screen.findByText("visitDraftAudioMissing");
+  expect(screen.getByLabelText("visitSourceText").value).toBe("Fixture text");
+  fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
+  await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioId: null, entryId: "fixture-entry" })));
 });

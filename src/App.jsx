@@ -9,10 +9,12 @@ import PrivacyGate from "./components/PrivacyGate";
 import InviteAcceptancePage from "./pages/InviteAcceptancePage";
 import { isInvitePath, isInviteProofPath, isRoleSignoutPath, inviteAcceptanceEnabled, inviteProofEnabled, roleSignoutEnabled } from "./lib/pilotInviteAcceptance";
 import PilotAccessGate from "./components/PilotAccessGate";
-import { isPilotLoggedIn, currentPilotIdentity, syntheticAuth, signOutPilot } from "./lib/pilotSession";
+import { isPilotLoggedIn, currentPilotIdentity, currentPilotIdentityEpoch, syntheticAuth, signOutPilot } from "./lib/pilotSession";
 
 import { medplum } from "./medplumClient";
 import Sidebar from "./components/Sidebar";
+import { createVisitDraftCache } from "./utils/visitDraftCache.js";
+import { getCurrentIdentity, patientJournalKey } from "./utils/patientIdentity.js";
 import { useTrialStatus } from "./hooks/useTrialStatus";
 import TrialExpired from "./components/TrialExpired";
 import "./App.css";
@@ -150,6 +152,14 @@ function ClinicalApp() {
   const loggedIn = isLoggedIn();
   const [privacyAccepted, setPrivacyAccepted] = useState(() => isPrivacyAccepted());
   const [hasUnsavedTreatment, setHasUnsavedTreatment] = useState(false);
+  // The recovery cache belongs to this mounted clinical app and verified session.
+  const [visitDraftCache] = useState(() => createVisitDraftCache(() => {
+    const scope = isPilotLoggedIn() && patientJournalKey(getCurrentIdentity());
+    return scope ? JSON.stringify([scope, currentPilotIdentityEpoch()]) : null;
+  }));
+  useEffect(() => {
+    if (!loggedIn) visitDraftCache.clear();
+  }, [loggedIn, visitDraftCache]);
 
   const patientsState = usePatients();
   const { patients } = patientsState;
@@ -393,6 +403,7 @@ function ClinicalApp() {
                       patients={patientsState.patients}
                       onSaveTranscription={handleSaveTranscriptionFromTreatment}
                       onDraftStateChange={setHasUnsavedTreatment}
+                      draftCache={visitDraftCache}
                     />
                   }
                 />

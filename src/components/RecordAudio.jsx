@@ -1,8 +1,8 @@
 // src/components/RecordAudio.jsx
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import "./RecordAudio.css";
 import { redactClinicalText } from "../../server/aiPrivacy.js";
-import { captureAudioWriter, deleteAudioBlob } from "../utils/audioStorage";
+import { captureAudioWriter, deleteAudioBlob, loadAudioBlob } from "../utils/audioStorage";
 import { useLanguage } from "../i18n/LanguageContext";
 import { safeUuid } from "../utils/patientModel.js";
 
@@ -108,27 +108,36 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
   }
 }
 
-export default function RecordAudio({ selectedPatient, onSaveTranscription, onDraftStateChange }) {
+export default function RecordAudio({ selectedPatient, onSaveTranscription, onDraftStateChange, draftCache }) {
   const { t, lang } = useLanguage();
+  const patientKey = useMemo(() => {
+    if (!selectedPatient) return null;
+    return String(selectedPatient.idNumber || selectedPatient.id || "").trim() || null;
+  }, [selectedPatient]);
+  const draftKey = patientKey ? JSON.stringify([patientKey, selectedPatient?.id ?? patientKey]) : null;
+  const [recoveredDraft] = useState(() => draftCache?.read(draftKey) ?? null);
+  const draftLease = useRef(null);
+  const [audioRestoring, setAudioRestoring] = useState(Boolean(recoveredDraft?.audioId));
+
   const [recordingPhase, setRecordingPhase] = useState("idle");
   const recordingPhaseRef = useRef("idle");
-  const isRecording = recordingPhase !== "idle";
+  const isRecording = recordingPhase !== "idle" || audioRestoring;
   const [isDictating, setIsDictating] = useState(false);
   const [isImproving, setIsImproving] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const saveInProgressRef = useRef(false);
-  const entryIdRef = useRef(null);
+  const entryIdRef = useRef(recoveredDraft?.entryId ?? null);
 
-  const [audioId, setAudioId] = useState(null);
+  const [audioId, setAudioId] = useState(recoveredDraft?.audioId ?? null);
   const [audioURL, setAudioURL] = useState("");
-  const [transcription, setTranscription] = useState("");
-  const [reviewDraft, setReviewDraft] = useState(null);
+  const [transcription, setTranscription] = useState(recoveredDraft?.source ?? "");
+  const [reviewDraft, setReviewDraft] = useState(recoveredDraft?.reviewDraft ?? null);
   const [aiPreview, setAiPreview] = useState(null);
-  const [statusMessage, setStatusMessage] = useState("");
+  const [statusMessage, setStatusMessage] = useState(() => recoveredDraft ? t("visitDraftRecovered") : "");
   const [dictationLang, setDictationLang] = useState(() => lang === "he" ? "he-IL" : "en-US");
 
-  // Report only a boolean to navigation controls; no clinical content leaves this component.
+  // Navigation controls receive only a boolean, never draft contents.
   const hasUnsavedDraft = Boolean(transcription.trim() || audioId || reviewDraft ||
     aiPreview !== null || isRecording || isDictating || isImproving || isSaving);
   useEffect(() => {
@@ -156,10 +165,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   const canUseSpeechRecognition =
     typeof window !== "undefined" && (window.SpeechRecognition || window.webkitSpeechRecognition);
 
-  const patientKey = useMemo(() => {
-    if (!selectedPatient) return null;
-    return String(selectedPatient.idNumber || selectedPatient.id || "").trim() || null;
-  }, [selectedPatient]);
+
 
   useEffect(() => {
     mountedRef.current = true;
@@ -179,7 +185,45 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
     };
   }, []);
 
+  useLayoutEffect(() => {
+    draftLease.current = draftCache?.claim(draftKey) ?? null;
+  }, [draftCache, draftKey]);
+
+  useLayoutEffect(() => {
+    if (audioRestoring) return;
+    draftLease.current?.write({
+      source: transcription, reviewDraft, audioId, entryId: entryIdRef.current,
+    });
+  }, [transcription, reviewDraft, audioId, audioRestoring, isSaving, draftCache, draftKey]);
+
+  const notifyAudioMissing = useEffectEvent(() => setStatusMessage(t("visitDraftAudioMissing")));
+  useEffect(() => {
+    if (!recoveredDraft?.audioId) return;
+    let active = true;
+    // Audio was already written to the existing patient-scoped media store.
+    // Restore a preview only if the current account can read those exact bytes.
+    async function restoreAudio() {
+      try {
+        const blob = await loadAudioBlob(recoveredDraft.audioId, patientKey);
+        if (!active) return;
+        if (!blob) throw new Error("Missing recovered audio");
+        const url = URL.createObjectURL(blob);
+        audioPreviewUrlRef.current = url;
+        setAudioURL(url);
+      } catch {
+        if (!active) return;
+        setAudioId(null);
+        notifyAudioMissing();
+      } finally {
+        if (active) setAudioRestoring(false);
+      }
+    }
+    void restoreAudio();
+    return () => { active = false; };
+  }, [recoveredDraft, patientKey]);
+
   const resetDraftUIOnly = () => {
+    draftLease.current?.clear();
     if (audioPreviewUrlRef.current) {
       try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
       audioPreviewUrlRef.current = "";
@@ -207,7 +251,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   };
 
   const handleStartRecording = async () => {
-    if (!selectedPatient || recordingPhaseRef.current !== "idle") return;
+    if (!selectedPatient || audioRestoring || recordingPhaseRef.current !== "idle") return;
 
     updateRecordingPhase("requesting");
     setStatusMessage(t("recordRequestingMic"));
@@ -295,7 +339,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   };
 
   const handleToggleDictation = () => {
-    if (!canUseSpeechRecognition || !selectedPatient || recordingPhaseRef.current !== "idle") return;
+    if (!canUseSpeechRecognition || !selectedPatient || audioRestoring || recordingPhaseRef.current !== "idle") return;
 
     if (isDictating) {
       dictationWantedRef.current = false;
@@ -360,7 +404,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
 
   const handlePrepareAi = () => {
     const source = (transcription || "").trim();
-    if (!source || isImproving || recordingPhaseRef.current !== "idle" || isDictating || reviewDraft) return;
+    if (!source || isImproving || audioRestoring || recordingPhaseRef.current !== "idle" || isDictating || reviewDraft) return;
     setAiPreview(redactClinicalText(source, selectedPatient));
   };
 
@@ -420,7 +464,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   };
 
   const handleClear = async () => {
-    if (recordingPhaseRef.current !== "idle") return;
+    if (audioRestoring || recordingPhaseRef.current !== "idle") return;
     if (audioId) {
       try { if (!await deleteAudioBlob(audioId, patientKey)) { setStatusMessage(t("localMediaOperationFailed")); return; } }
       catch { setStatusMessage(t("localMediaOperationFailed")); return; }
@@ -430,7 +474,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   };
 
   const handleSave = async () => {
-    if (!selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || recordingPhaseRef.current !== "idle" || isDictating || saveInProgressRef.current) return;
+    if (!selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || audioRestoring || recordingPhaseRef.current !== "idle" || isDictating || saveInProgressRef.current) return;
     if (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim())) return;
 
     const text = (reviewDraft ? reviewDraft.text : transcription).trim();
@@ -493,7 +537,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
           type="button"
           className={`record-btn record-btn-main ${recordingPhase === "recording" ? "record-btn-active" : ""}`}
           onClick={recordingPhase === "recording" ? handleStopRecording : handleStartRecording}
-          disabled={isSaving || !selectedPatient || isImproving || recordingPhase === "requesting" || recordingPhase === "saving" || (Boolean(reviewDraft) || aiPreview !== null)}
+          disabled={isSaving || !selectedPatient || isImproving || audioRestoring || recordingPhase === "requesting" || recordingPhase === "saving" || (Boolean(reviewDraft) || aiPreview !== null)}
         >
           {t(recordingPhase === "requesting" ? "recordRequestingMic" :
             recordingPhase === "saving" ? "recordSavingAudio" :
@@ -612,7 +656,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
         </div>
       )}
 
-      {hasUnsavedDraft && <p className="privacy-inline-notice">{t("visitUnsavedNotice")}</p>}
+      {hasUnsavedDraft && <p className="privacy-inline-notice">{t(draftCache ? "visitSessionDraftNotice" : "visitUnsavedNotice")}</p>}
       <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
     </div>
   );

@@ -29,7 +29,7 @@ function getGenderClass(p) {
   return "other";
 }
 
-export default function TreatmentPage({ patients = [], onSaveTranscription, onDraftStateChange }) {
+export default function TreatmentPage({ patients = [], onSaveTranscription, onDraftStateChange, draftCache }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { t } = useLanguage();
@@ -178,7 +178,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
         </div>
       </div>
 
-      <RecordAudio key={patientId} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onDraftStateChange={handleDraftState} />
+      <RecordAudio key={JSON.stringify([patientId, selectedPatient.id ?? patientId])} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onDraftStateChange={handleDraftState} draftCache={draftCache} />
     </div>
   );
 }
