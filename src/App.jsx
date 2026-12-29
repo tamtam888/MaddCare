@@ -270,7 +270,7 @@ function ClinicalApp() {
       const text = String(payload?.text || "").trim();
       const audioId = payload?.audioId ?? null;
       if (!patientId) return false;
-      return patientsState.handleSaveTranscription(patientId, text, audioId, payload?.entryId);
+      return patientsState.handleSaveTranscription(patientId, text, audioId, payload?.entryId, payload?.protectExisting === true);
     },
     [patientsState]
   );

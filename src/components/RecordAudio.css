@@ -169,3 +169,20 @@
 }
 
 .record-status-line:not(:empty) { margin-top: .65rem; padding: .65rem; border-radius: 8px; background: #f3f4f6; color: #1f2937; font-size: .9rem; overflow-wrap: anywhere; }
+
+.record-device-checkpoint {
+  margin-block: 0.75rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  padding: 0.6rem;
+}
+.record-device-checkpoint summary { cursor: pointer; font-weight: 600; }
+.record-device-checkpoint input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  padding: 0.6rem;
+  margin-block: 0.3rem;
+}

@@ -1028,7 +1028,7 @@ export function usePatients() {
     reader.readAsText(file);
   };
 
-  const handleSaveTranscription = async (idNumber, transcriptionText, audioData, entryId) => {
+  const handleSaveTranscription = async (idNumber, transcriptionText, audioData, entryId, protectExisting = false) => {
     const trimmedId = trimId(idNumber);
     const cleanText = (transcriptionText || "").trim();
     const cleanAudio = audioData || null;
@@ -1036,6 +1036,12 @@ export function usePatients() {
     if (!trimmedId || !getPatients().some(p => trimId(p.idNumber) === trimmedId)) return false;
     if (!cleanText && !cleanAudio) return false;
     const historyId = typeof entryId === "string" && entryId.trim() ? entryId.trim() : safeUuid();
+    // A restored checkpoint must never overwrite a different already-saved
+    // history entry. Permit an identical retry to confirm a failed local write.
+    const existingVisit = protectExisting ? ensureArray(getPatients().find(p => trimId(p.idNumber) === trimmedId)?.history)
+      .find(item => item?.id === historyId) : null;
+    if (existingVisit && (existingVisit.type !== "transcription" ||
+        existingVisit.summary !== (cleanText || "Audio recording") || (existingVisit.audioData || null) !== cleanAudio)) return false;
 
     const now = new Date().toISOString();
     let updatedPatientRef = null;
@@ -1045,7 +1051,7 @@ export function usePatients() {
       prev.map((p) => {
         if (trimId(p.idNumber) !== trimmedId) return p;
 
-        const historyItem = {
+        const historyItem = existingVisit || {
           id: historyId,
           type: "transcription",
           title: "Treatment transcription",

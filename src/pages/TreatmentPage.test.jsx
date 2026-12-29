@@ -6,12 +6,12 @@ import TreatmentPage from "./TreatmentPage.jsx";
 vi.mock("../i18n/LanguageContext", () => ({ useLanguage: () => ({ t: key => key }) }));
 vi.mock("../components/RecordAudio", async () => {
   const { useEffect, useState } = await import("react");
-  return { default: function SyntheticRecorder({ selectedPatient, onSaveTranscription, onDraftStateChange }) {
+  return { default: function SyntheticRecorder({ selectedPatient, onSaveTranscription, onSaved, onDraftStateChange }) {
     const [draft, setDraft] = useState("");
     useEffect(() => { onDraftStateChange?.(Boolean(draft)); }, [draft, onDraftStateChange]);
     useEffect(() => () => onDraftStateChange?.(false), [onDraftStateChange]);
     return <><input aria-label="Treatment draft" value={draft} onChange={e => setDraft(e.target.value)} />
-      <button onClick={() => onSaveTranscription({ patientId: selectedPatient.idNumber, text: draft })}>Save draft</button>
+      <button onClick={async () => { if (await onSaveTranscription({ patientId: selectedPatient.idNumber, text: draft }) === true) onSaved?.(); }}>Save draft</button>
       <button onClick={() => onSaveTranscription({ patientId: "different-id", text: draft })}>Mismatched save</button></>;
   } };
 });

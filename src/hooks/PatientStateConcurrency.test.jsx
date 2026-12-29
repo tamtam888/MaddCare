@@ -888,3 +888,16 @@ describe("cross-device absence safeguards (synthetic data only)", () => {
     expect(result.current.quarantinedCount).toBe(1);
   });
 });
+
+it("protects an already-saved visit from a different recovered checkpoint while allowing an identical retry", async () => {
+  const { result } = await renderReadyPatients();
+  await act(async () => {
+    expect(await result.current.handleSaveTranscription(alpha.idNumber, "Original synthetic visit", null, "checkpoint-visit")).toBe(true);
+  });
+  const before = result.current.patients.find(p => p.idNumber === alpha.idNumber).history.find(h => h.id === "checkpoint-visit");
+  await act(async () => {
+    expect(await result.current.handleSaveTranscription(alpha.idNumber, "Stale synthetic visit", null, "checkpoint-visit", true)).toBe(false);
+    expect(await result.current.handleSaveTranscription(alpha.idNumber, "Original synthetic visit", null, "checkpoint-visit", true)).toBe(true);
+  });
+  expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).history.filter(h => h.id === "checkpoint-visit")).toEqual([before]);
+});

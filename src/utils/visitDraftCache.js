@@ -24,6 +24,7 @@ export function createVisitDraftCache(getScope) {
       if (scope && key) owners.set(key, token);
       const allowed = () => Boolean(scope && key && syncScope() === scope && owners.get(key) === token);
       return {
+        isCurrent: allowed,
         write(snapshot) {
           if (!allowed()) return;
           if (!snapshot || (!snapshot.source.trim() && !snapshot.audioId && !snapshot.reviewDraft)) drafts.delete(key);

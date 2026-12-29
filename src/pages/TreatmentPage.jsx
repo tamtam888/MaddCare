@@ -80,8 +80,11 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
         typeof onSaveTranscription !== "function") return false;
     const saved = await onSaveTranscription(payload);
     if (saved !== true) return false;
-    if (activePatient.current === patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
     return true;
+  };
+
+  const handleSaved = () => {
+    if (activePatient.current === patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
   };
 
   // ── No patient selected — show search list ────────────────────────────────
@@ -178,7 +181,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
         </div>
       </div>
 
-      <RecordAudio key={JSON.stringify([patientId, selectedPatient.id ?? patientId])} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onDraftStateChange={handleDraftState} draftCache={draftCache} />
+      <RecordAudio key={JSON.stringify([patientId, selectedPatient.id ?? patientId])} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onSaved={handleSaved} onDraftStateChange={handleDraftState} draftCache={draftCache} />
     </div>
   );
 }

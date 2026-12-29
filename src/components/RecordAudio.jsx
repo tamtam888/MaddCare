@@ -5,6 +5,9 @@ import { redactClinicalText } from "../../server/aiPrivacy.js";
 import { captureAudioWriter, deleteAudioBlob, loadAudioBlob } from "../utils/audioStorage";
 import { useLanguage } from "../i18n/LanguageContext";
 import { safeUuid } from "../utils/patientModel.js";
+import { createVisitDraftDeviceStore } from "../utils/visitDraftDeviceStore.js";
+import { getCurrentIdentity, patientJournalKey } from "../utils/patientIdentity.js";
+import { currentPilotIdentityEpoch, isPilotLoggedIn } from "../lib/pilotSession.js";
 
 function pickMimeType() {
   const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"];
@@ -108,7 +111,7 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
   }
 }
 
-export default function RecordAudio({ selectedPatient, onSaveTranscription, onDraftStateChange, draftCache }) {
+export default function RecordAudio({ selectedPatient, onSaveTranscription, onSaved, onDraftStateChange, draftCache }) {
   const { t, lang } = useLanguage();
   const patientKey = useMemo(() => {
     if (!selectedPatient) return null;
@@ -125,6 +128,13 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   const [isDictating, setIsDictating] = useState(false);
   const [isImproving, setIsImproving] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [checkpointBusy, setCheckpointBusy] = useState(false);
+  const checkpointBusyRef = useRef(false);
+  const checkpointPasswordRef = useRef(null);
+  const checkpointRef = useRef(recoveredDraft?.deviceCheckpoint ?? null);
+  const latestPatientRef = useRef(selectedPatient);
+  useLayoutEffect(() => { latestPatientRef.current = selectedPatient; }, [selectedPatient]);
+  const editorLocked = isSaving || checkpointBusy;
   const [saveFailed, setSaveFailed] = useState(false);
   const saveInProgressRef = useRef(false);
   const entryIdRef = useRef(recoveredDraft?.entryId ?? null);
@@ -139,7 +149,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
 
   // Navigation controls receive only a boolean, never draft contents.
   const hasUnsavedDraft = Boolean(transcription.trim() || audioId || reviewDraft ||
-    aiPreview !== null || isRecording || isDictating || isImproving || isSaving);
+    aiPreview !== null || isRecording || isDictating || isImproving || editorLocked);
   useEffect(() => {
     onDraftStateChange?.(hasUnsavedDraft);
   }, [hasUnsavedDraft, onDraftStateChange]);
@@ -192,9 +202,9 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   useLayoutEffect(() => {
     if (audioRestoring) return;
     draftLease.current?.write({
-      source: transcription, reviewDraft, audioId, entryId: entryIdRef.current,
+      source: transcription, reviewDraft, audioId, entryId: entryIdRef.current, deviceCheckpoint: checkpointRef.current,
     });
-  }, [transcription, reviewDraft, audioId, audioRestoring, isSaving, draftCache, draftKey]);
+  }, [transcription, reviewDraft, audioId, audioRestoring, isSaving, checkpointBusy, draftCache, draftKey]);
 
   const notifyAudioMissing = useEffectEvent(() => setStatusMessage(t("visitDraftAudioMissing")));
   useEffect(() => {
@@ -223,6 +233,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
   }, [recoveredDraft, patientKey]);
 
   const resetDraftUIOnly = () => {
+    checkpointRef.current = null;
     draftLease.current?.clear();
     if (audioPreviewUrlRef.current) {
       try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
@@ -473,8 +484,97 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
     setStatusMessage(t("recordCleared"));
   };
 
+  const accountKey = isPilotLoggedIn() ? patientJournalKey(getCurrentIdentity()) : null;
+  const canCheckpoint = Boolean(draftCache && draftKey && accountKey);
+  const captureCheckpointStore = (requireMounted = true) => {
+    const lease = draftLease.current;
+    const epoch = currentPilotIdentityEpoch();
+    const scope = { accountKey, patientKey: draftKey };
+    const isCurrent = () => Boolean((!requireMounted || mountedRef.current) &&
+      lease?.isCurrent?.() && isPilotLoggedIn() && currentPilotIdentityEpoch() === epoch &&
+      patientJournalKey(getCurrentIdentity()) === scope.accountKey);
+    if (!canCheckpoint || !isCurrent()) throw new Error("Draft session unavailable");
+    return { store: createVisitDraftDeviceStore(scope, isCurrent), isCurrent };
+  };
+  const hasSavedEntry = id => Array.isArray(latestPatientRef.current?.history) &&
+    latestPatientRef.current.history.some(item => item?.id === id);
+  const checkpointIdle = !editorLocked && !isImproving && !isRecording && !isDictating && aiPreview === null;
+  const handleCheckpoint = async (operation) => {
+    if (!checkpointIdle || checkpointBusyRef.current || saveInProgressRef.current) return;
+    if (operation === "restore" && hasUnsavedDraft) return;
+    if (operation === "save" && !hasUnsavedDraft) return;
+    if (operation === "remove" && !window.confirm(t("visitCheckpointDeleteConfirm"))) return;
+    const passphrase = checkpointPasswordRef.current?.value ?? "";
+    if (checkpointPasswordRef.current) checkpointPasswordRef.current.value = "";
+    if (operation !== "remove" && passphrase.length < 16) {
+      setStatusMessage(t("visitCheckpointPasswordShort"));
+      return;
+    }
+    checkpointBusyRef.current = true;
+    setCheckpointBusy(true);
+    try {
+      const { store, isCurrent } = captureCheckpointStore();
+      if (operation === "save") {
+        entryIdRef.current ??= safeUuid();
+        const id = entryIdRef.current;
+        if (hasSavedEntry(id)) {
+          setStatusMessage(t("visitCheckpointAlreadySaved"));
+          return;
+        }
+        const expected = checkpointRef.current?.entryId === id ? checkpointRef.current.revision : null;
+        const revision = await store.save({ source: transcription, reviewDraft, audioId, entryId: id }, passphrase, expected);
+        if (!isCurrent()) return;
+        checkpointRef.current = { revision, entryId: id };
+        setStatusMessage(t("visitCheckpointSaved"));
+      } else if (operation === "restore") {
+        const recovered = await store.restore(passphrase);
+        if (!isCurrent()) return;
+        if (!recovered) { setStatusMessage(t("visitCheckpointNotFound")); return; }
+        const { draft, revision } = recovered;
+        if (hasSavedEntry(draft.entryId)) {
+          setStatusMessage(t("visitCheckpointAlreadySaved"));
+          return;
+        }
+        let blob = null;
+        if (draft.audioId) {
+          try { blob = await loadAudioBlob(draft.audioId, patientKey); } catch { /* Missing or inaccessible audio. */ }
+        }
+        if (!isCurrent()) return;
+        if (hasSavedEntry(draft.entryId)) {
+          setStatusMessage(t("visitCheckpointAlreadySaved"));
+          return;
+        }
+        if (draft.audioId && !blob && !draft.source.trim() && !draft.reviewDraft?.text.trim()) {
+          setStatusMessage(t("visitDraftAudioMissing"));
+          return;
+        }
+        checkpointRef.current = { revision, entryId: draft.entryId };
+        entryIdRef.current = draft.entryId;
+        setTranscription(draft.source);
+        setReviewDraft(draft.reviewDraft);
+        if (blob) {
+          const url = URL.createObjectURL(blob);
+          audioPreviewUrlRef.current = url;
+          setAudioURL(url);
+          setAudioId(draft.audioId);
+        }
+        setStatusMessage(t(draft.audioId && !blob ? "visitCheckpointAudioMissing" : "visitCheckpointRestored"));
+      } else {
+        await store.remove(checkpointRef.current?.revision);
+        if (!isCurrent()) return;
+        checkpointRef.current = null;
+        setStatusMessage(t("visitCheckpointDeleted"));
+      }
+    } catch {
+      if (mountedRef.current) setStatusMessage(t("visitCheckpointFailed"));
+    } finally {
+      checkpointBusyRef.current = false;
+      if (mountedRef.current) setCheckpointBusy(false);
+    }
+  };
+
   const handleSave = async () => {
-    if (!selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || audioRestoring || recordingPhaseRef.current !== "idle" || isDictating || saveInProgressRef.current) return;
+    if (checkpointBusyRef.current || !selectedPatient || typeof onSaveTranscription !== "function" || aiPreview !== null || isImproving || audioRestoring || recordingPhaseRef.current !== "idle" || isDictating || saveInProgressRef.current) return;
     if (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim())) return;
 
     const text = (reviewDraft ? reviewDraft.text : transcription).trim();
@@ -486,12 +586,23 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
     }
 
     entryIdRef.current ??= safeUuid();
+    const checkpoint = checkpointRef.current?.entryId === entryIdRef.current ? checkpointRef.current : null;
+    if (checkpoint && !saveFailed && hasSavedEntry(entryIdRef.current)) {
+      setStatusMessage(t("visitCheckpointAlreadySaved"));
+      return;
+    }
+    let cleanupStore = null;
+    if (checkpoint) {
+      try { cleanupStore = captureCheckpointStore(false).store; }
+      catch { setStatusMessage(t("visitCheckpointFailed")); return; }
+    }
     const payload = {
       entryId: entryIdRef.current,
       text,
       audioId: audioId || null,
       patientId: patientKey,
       createdAt: Date.now(),
+      ...(checkpoint ? { protectExisting: true } : {}),
     };
 
     saveInProgressRef.current = true;
@@ -506,8 +617,14 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
         return;
       }
 
+      let checkpointRemoved = true;
+      if (cleanupStore) {
+        try { await cleanupStore.remove(checkpoint.revision); } catch { checkpointRemoved = false; }
+      }
       resetDraftUIOnly();
-      setStatusMessage(t('visitSavedLocally'));
+      setStatusMessage(t(checkpointRemoved ? "visitSavedLocally" : "visitSavedCheckpointRemains"));
+      // Keep the warning visible if the encrypted checkpoint could not be removed.
+      if (checkpointRemoved) onSaved?.();
     } catch {
       setSaveFailed(true);
       setStatusMessage(t('visitSaveFailed'));
@@ -537,7 +654,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
           type="button"
           className={`record-btn record-btn-main ${recordingPhase === "recording" ? "record-btn-active" : ""}`}
           onClick={recordingPhase === "recording" ? handleStopRecording : handleStartRecording}
-          disabled={isSaving || !selectedPatient || isImproving || audioRestoring || recordingPhase === "requesting" || recordingPhase === "saving" || (Boolean(reviewDraft) || aiPreview !== null)}
+          disabled={editorLocked || !selectedPatient || isImproving || audioRestoring || recordingPhase === "requesting" || recordingPhase === "saving" || (Boolean(reviewDraft) || aiPreview !== null)}
         >
           {t(recordingPhase === "requesting" ? "recordRequestingMic" :
             recordingPhase === "saving" ? "recordSavingAudio" :
@@ -548,7 +665,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
           type="button"
           className={`record-btn record-btn-secondary ${isDictating ? "record-btn-active" : ""}`}
           onClick={handleToggleDictation}
-          disabled={isSaving || !selectedPatient || !canUseSpeechRecognition || isRecording || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
+          disabled={editorLocked || !selectedPatient || !canUseSpeechRecognition || isRecording || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
           title={isRecording ? t("recordStopBeforeDictation") : ""}
         >
           {t(isDictating ? "dictationStop" : "dictationStart")}
@@ -558,7 +675,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
           type="button"
           className="record-btn record-btn-secondary"
           onClick={() => setDictationLang((l) => (l === "en-US" ? "he-IL" : "en-US"))}
-          disabled={isSaving || isDictating || !canUseSpeechRecognition || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
+          disabled={editorLocked || isDictating || !canUseSpeechRecognition || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
           title={t("switchDictLang")}
         >
           {dictationLang === "he-IL" ? "עב → EN" : "EN → עב"}
@@ -574,7 +691,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
         <textarea
           id="record-source-text"
           className="transcription-textarea"
-          readOnly={isSaving || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
+          readOnly={editorLocked || isImproving || (Boolean(reviewDraft) || aiPreview !== null)}
           value={transcription}
           placeholder={t("phTranscription")}
           dir="auto"
@@ -604,18 +721,18 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
               dir="auto"
               className="transcription-textarea"
               value={reviewDraft.text}
-              readOnly={isSaving}
+              readOnly={editorLocked}
               onChange={(e) => setReviewDraft((prev) => ({ ...prev, text: e.target.value, approved: false }))}
             />
             <p>{t('visitReviewInstruction')}</p>
             <label className="record-review-check">
               <input type="checkbox" checked={reviewDraft.approved}
-                disabled={isSaving || !reviewDraft.text.trim()}
+                disabled={editorLocked || !reviewDraft.text.trim()}
                 onChange={(e) => setReviewDraft((prev) => ({ ...prev, approved: e.target.checked }))} />
               {t('visitReviewConfirm')}
             </label>
             <button type="button" className="record-footer-btn record-clear-btn"
-              disabled={isSaving}
+              disabled={editorLocked}
               onClick={() => { setReviewDraft(null); setStatusMessage(""); }}>
               {t('visitDiscardDraft')}
             </button>
@@ -624,7 +741,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
 
         <div className="record-footer-buttons">
           <button type="button" className="record-footer-btn record-save-btn" onClick={handleSave}
-            disabled={aiPreview !== null || isSaving || isImproving || isRecording || isDictating || (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim()))}>
+            disabled={aiPreview !== null || editorLocked || isImproving || isRecording || isDictating || (reviewDraft && (!reviewDraft.approved || !reviewDraft.text.trim()))}>
             {t(isSaving ? 'visitSavingNote' : 'visitSaveNote')}
           </button>
 
@@ -632,7 +749,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
             type="button"
             className="record-footer-btn record-ai-btn"
             onClick={handlePrepareAi}
-            disabled={isSaving || !transcription.trim() || isImproving || isRecording || isDictating || (Boolean(reviewDraft) || aiPreview !== null)}
+            disabled={editorLocked || !transcription.trim() || isImproving || isRecording || isDictating || (Boolean(reviewDraft) || aiPreview !== null)}
           >
             {t(isImproving ? "visitImproving" : "visitImproveAi")}
           </button>
@@ -641,7 +758,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
             type="button"
             className="record-footer-btn record-clear-btn"
             onClick={handleClear}
-            disabled={isSaving || saveFailed || (!transcription && !audioId) || isImproving || isRecording || isDictating || (Boolean(reviewDraft) || aiPreview !== null)}
+            disabled={editorLocked || saveFailed || (!transcription && !audioId) || isImproving || isRecording || isDictating || (Boolean(reviewDraft) || aiPreview !== null)}
           >
             {t('clear')}
           </button>
@@ -656,6 +773,21 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onDr
         </div>
       )}
 
+      {canCheckpoint && <details className="record-device-checkpoint">
+        <summary>{t("visitCheckpointTitle")}</summary>
+        <p className="privacy-inline-notice">{t("visitCheckpointNotice")}</p>
+        <label htmlFor="record-checkpoint-password" className="details-label">{t("visitCheckpointPassword")}</label>
+        <input ref={checkpointPasswordRef} id="record-checkpoint-password" type="password"
+          autoComplete="off" disabled={!checkpointIdle} />
+        <div className="record-footer-buttons">
+          <button type="button" className="record-footer-btn record-save-btn" disabled={!checkpointIdle || !hasUnsavedDraft}
+            onClick={() => handleCheckpoint("save")}>{t("visitCheckpointSave")}</button>
+          <button type="button" className="record-footer-btn record-ai-btn" disabled={!checkpointIdle || hasUnsavedDraft}
+            onClick={() => handleCheckpoint("restore")}>{t("visitCheckpointRestore")}</button>
+          <button type="button" className="record-footer-btn record-clear-btn" disabled={!checkpointIdle}
+            onClick={() => handleCheckpoint("remove")}>{t("visitCheckpointDelete")}</button>
+        </div>
+      </details>}
       {hasUnsavedDraft && <p className="privacy-inline-notice">{t(draftCache ? "visitSessionDraftNotice" : "visitUnsavedNotice")}</p>}
       <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
     </div>

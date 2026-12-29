@@ -502,3 +502,82 @@ for (const language of ["en", "he"]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("encrypted treatment checkpoint survives reload and is removed after saving the visit", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem("fixture-checkpoint-seeded")) return;
+    sessionStorage.setItem("fixture-checkpoint-seeded", "1");
+    localStorage.setItem("mc_logged_in", "1");
+    localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+    localStorage.setItem("mc_therapistId", "synthetic-owner");
+    localStorage.setItem("mc_role", "therapist");
+    localStorage.setItem("mc_ui_lang", "en");
+    localStorage.setItem("patients", JSON.stringify([
+      { id: "fixture-checkpoint-a", idNumber: "synthetic-checkpoint-a", firstName: "Synthetic", lastName: "Alpha", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      { id: "fixture-checkpoint-b", idNumber: "synthetic-checkpoint-b", firstName: "Synthetic", lastName: "Beta", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+    ]));
+  });
+  const note = "Synthetic checkpoint note";
+  const password = "synthetic-test-password-123";
+  const source = page.getByLabel("Original transcription", { exact: true });
+  const secret = page.getByLabel("Draft password (at least 16 characters)");
+  const openCheckpoint = async () => { await page.getByText("Encrypted draft on this device", { exact: true }).click(); };
+  await page.goto(baseURL + "/treatment?patientId=synthetic-checkpoint-a");
+  await source.fill(note);
+  await openCheckpoint();
+  await secret.fill(password);
+  await page.getByRole("button", { name: "Save encrypted draft", exact: true }).click();
+  await expect(page.getByText("Encrypted draft saved on this device. This is not a saved visit.", { exact: true })).toBeVisible();
+  await expect(secret).toHaveValue("");
+  // Verify the actual store holds only the encrypted envelope and revision.
+  const stored = await page.evaluate(async () => new Promise((resolve, reject) => {
+    const request = indexedDB.open("maddcare-encrypted-drafts-v1", 1);
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const tx = db.transaction("drafts", "readonly");
+      const entries = tx.objectStore("drafts").getAll();
+      entries.onsuccess = () => resolve(entries.result);
+      entries.onerror = () => reject(entries.error);
+      tx.oncomplete = () => db.close();
+    };
+  }));
+  expect(stored).toHaveLength(1);
+  expect(JSON.stringify(stored)).not.toContain(note);
+  expect(JSON.stringify(stored)).not.toContain(password);
+  expect(JSON.stringify(stored)).not.toContain("synthetic-checkpoint-a");
+  page.once("dialog", dialog => dialog.accept());
+  await page.reload();
+  await expect(source).toHaveValue("");
+  await page.goto(baseURL + "/treatment?patientId=synthetic-checkpoint-b");
+  await expect(source).toHaveValue("");
+  await openCheckpoint();
+  await secret.fill(password);
+  await page.getByRole("button", { name: "Restore encrypted draft", exact: true }).click();
+  await expect(page.getByText("No encrypted draft found for this patient on this device.", { exact: true })).toBeVisible();
+  await page.goto(baseURL + "/treatment?patientId=synthetic-checkpoint-a");
+  await expect(source).toHaveValue("");
+  await openCheckpoint();
+  await secret.fill("wrong-synthetic-password");
+  await page.getByRole("button", { name: "Restore encrypted draft", exact: true }).click();
+  await expect(page.getByText(/Encrypted draft operation failed/)).toBeVisible();
+  await expect(source).toHaveValue("");
+  await secret.fill(password);
+  await page.getByRole("button", { name: "Restore encrypted draft", exact: true }).click();
+  await expect(source).toHaveValue(note);
+  await expect(page.getByText("Encrypted draft restored. Review before saving the visit.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Save visit note", exact: true }).click();
+  await expect(page).toHaveURL(/\/patients\/synthetic-checkpoint-a$/);
+  await expect.poll(async () => {
+    const result = await readSavedPatientState(page);
+    return result.patients?.find(p => p.idNumber === "synthetic-checkpoint-a")?.history?.map(h => h.summary);
+  }).toEqual([note]);
+  await page.getByRole("button", { name: "Start Treatment", exact: true }).click();
+  await expect(source).toHaveValue("");
+  await openCheckpoint();
+  await secret.fill(password);
+  await page.getByRole("button", { name: "Restore encrypted draft", exact: true }).click();
+  await expect(page.getByText("No encrypted draft found for this patient on this device.", { exact: true })).toBeVisible();
+  await expect(source).toHaveValue("");
+});

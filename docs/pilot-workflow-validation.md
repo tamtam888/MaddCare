@@ -68,3 +68,20 @@ password re-entry, retention and deletion; check the actual verified session
 and patient access before and after async work, guard against stale editor
 writes, and prevent restoring already-saved entries or overriding live edits.
 Verify physical-device close/reopen and storage failure using synthetic data.
+
+## Explicit encrypted device checkpoint
+The treatment editor now offers an optional encrypted checkpoint using its
+verified account, role and patient record scope and a separately entered
+password (not kept in persistent storage). IndexedDB stores an opaque scoped
+key, random revision and encrypted envelope. A compare-and-swap operation
+prevents stale editors from replacing or deleting another revision. Restore
+requires an empty editor and the password, checks current scope and history,
+validates local audio access, and resets AI approval. A locally confirmed visit
+attempts to remove its exact checkpoint; an already saved visit cannot be
+overwritten by different checkpoint content. The checkpoint is not automatic,
+not a cloud backup and does not encrypt the existing audio blob itself. Only
+explicitly checkpointed edits are recoverable after application shutdown.
+Deletion is explicit (or after a successful associated save); no retention
+period or real-data rollout is authorized. Verify actual phone/browser closure,
+storage eviction, interrupted writes, logout, cross-device history changes and
+the clinical privacy/retention requirements before real use.
