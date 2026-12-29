@@ -4,6 +4,7 @@ import { formatDateDMY, formatDateTimeDMY, parseFlexibleDate } from "../utils/da
 import { useLanguage } from "../i18n/LanguageContext";
 import "./AttachReports.css";
 import { redactClinicalPayload } from "../../server/aiPrivacy.js";
+import { buildReportMetrics, metricNumber } from "../../server/reportMetrics.js";
 
 function AttachReports(props) {
   // A draft, local patient header and pending AI request belong to one patient.
@@ -157,7 +158,7 @@ function PatientScopedReports({
   const outgoingPayload = redactClinicalPayload({
       visits: selected.map((e, i) => toDeidentifiedVisit(e, i)),
       carePlan: extractCarePlanContext(patient),
-      totalHistoryCount: Number(totalHistoryCount || 0),
+      totalHistoryCount: metricNumber(totalHistoryCount),
     }, { ...patient, patientId });
   // Include local visit identity as well as the exact redacted request body.
   // This context is never sent to the AI service.
@@ -199,7 +200,8 @@ function PatientScopedReports({
 
       const data = await res.json().catch(() => ({}));
       const nextReportText = String(data?.reportText || data?.text || data?.markdown || "").trim();
-      const nextKpi = data?.kpi && typeof data.kpi === "object" ? data.kpi : null;
+      // Do not trust model-generated KPI values, including from older servers.
+      const nextKpi = buildReportMetrics(outgoing);
 
       if (controller.signal.aborted || !mounted.current) return;
       if (!nextReportText) throw new Error("Empty AI response");
@@ -270,19 +272,19 @@ function PatientScopedReports({
     const rp = String(k.reportingPeriod || "").trim();
     if (rp) lines.push(`Reporting Period: ${rp}`);
 
-    const ss = Number.isFinite(Number(k.sessionsSelected)) ? Number(k.sessionsSelected) : null;
-    const st = Number.isFinite(Number(k.sessionsTotal)) ? Number(k.sessionsTotal) : null;
-    if (ss !== null && st !== null) lines.push(`Sessions: ${ss} / ${st}`);
-    else if (ss !== null) lines.push(`Sessions Selected: ${ss}`);
+    const ss = metricNumber(k.sessionsSelected);
+    const st = metricNumber(k.sessionsTotal);
+    if (ss !== null && st !== null) lines.push(`Selected records: ${ss} / ${st}`);
+    else if (ss !== null) lines.push(`Selected records: ${ss}`);
 
     const g = k.goals && typeof k.goals === "object" ? k.goals : null;
     if (g) {
-      const total = Number.isFinite(Number(g.total)) ? Number(g.total) : null;
-      const achieved = Number.isFinite(Number(g.achieved)) ? Number(g.achieved) : null;
-      const inProgress = Number.isFinite(Number(g.inProgress)) ? Number(g.inProgress) : null;
-      const notAchieved = Number.isFinite(Number(g.notAchieved)) ? Number(g.notAchieved) : null;
+      const total = metricNumber(g.total);
+      const achieved = metricNumber(g.achieved);
+      const inProgress = metricNumber(g.inProgress);
+      const notAchieved = metricNumber(g.notAchieved);
 
-      if (total !== null) lines.push(`Goals: ${total}`);
+      if (total !== null) lines.push(`Care-plan goals included: ${total}`);
       if (achieved !== null || inProgress !== null || notAchieved !== null) {
         const parts = [];
         if (achieved !== null) parts.push(`Achieved: ${achieved}`);
@@ -290,9 +292,14 @@ function PatientScopedReports({
         if (notAchieved !== null) parts.push(`Not achieved: ${notAchieved}`);
         if (parts.length) lines.push(parts.join(" | "));
       }
+      const otherStatuses = [];
+      if (metricNumber(g.planned) !== null) otherStatuses.push(`Planned: ${g.planned}`);
+      if (metricNumber(g.onHold) !== null) otherStatuses.push(`On hold: ${g.onHold}`);
+      if (metricNumber(g.unspecified) !== null) otherStatuses.push(`Unspecified: ${g.unspecified}`);
+      if (otherStatuses.length) lines.push(otherStatuses.join(" | "));
     }
 
-    const fps = Number.isFinite(Number(k.functionalProgressScore)) ? Number(k.functionalProgressScore) : null;
+    const fps = metricNumber(k.functionalProgressScore);
     if (fps !== null) lines.push(`Functional progress: ${fps} / 10`);
 
     const trend = String(k.overallTrend || "").trim();
@@ -402,15 +409,15 @@ function PatientScopedReports({
         y = drawLine(line, y, 10);
       }
 
-      const ss = Number.isFinite(Number(kpi?.sessionsSelected)) ? Number(kpi.sessionsSelected) : null;
-      const st = Number.isFinite(Number(kpi?.sessionsTotal)) ? Number(kpi.sessionsTotal) : null;
+      const ss = metricNumber(kpi?.sessionsSelected);
+      const st = metricNumber(kpi?.sessionsTotal);
 
-      const fps = Number.isFinite(Number(kpi?.functionalProgressScore)) ? Number(kpi.functionalProgressScore) : null;
+      const fps = metricNumber(kpi?.functionalProgressScore);
 
       const chartWidth = Math.min(340, maxWidth);
       const chartHeight = 12;
 
-      if (ss !== null && st !== null) {
+      if (ss !== null && st !== null && st > 0) {
         y = ensureSpace(y);
         y -= 10;
         drawBarChart(page, {
@@ -420,7 +427,7 @@ function PatientScopedReports({
           height: chartHeight,
           value: ss,
           max: st,
-          labelLeft: "Sessions completion",
+          labelLeft: "Records included",
           labelRight: "",
           font,
         });

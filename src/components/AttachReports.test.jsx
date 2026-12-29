@@ -86,3 +86,27 @@ it("discards an in-flight report when its visit selection changes", async () => 
   generate();
   expect(screen.getByLabelText("aiOutgoingPreview").value).toContain("Second visit");
 });
+
+it("saves source-derived counts, never unsupported KPI estimates returned by an older AI server", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({
+      reportText: "Documented complaint.",
+      kpi: { sessionsSelected: 99, sessionsTotal: 100, functionalProgressScore: 8,
+        overallTrend: "Improving", reportingPeriod: "Last year", goals: { achieved: 20 } },
+    }),
+  }));
+  const save = vi.fn();
+  render(<AttachReports patient={{ ...syntheticPatient, carePlan: { goals: [{ title: "Fixture goal", status: "Planned" }] } }}
+    patientId={syntheticPatient.idNumber} selectedEntries={[visit("one", "Documented pain")]}
+    totalHistoryCount={2} onSaveReportEntry={save} />);
+  generate();
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Documented complaint."));
+  fireEvent.click(screen.getByRole("button", { name: "reportSaveToPatient" }));
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({
+    kpi: {
+      sessionsSelected: 1, sessionsTotal: 2, reportingPeriod: null, functionalProgressScore: null, overallTrend: null,
+      goals: { total: 1, achieved: 0, inProgress: 0, notAchieved: 0, planned: 1, onHold: 0, unspecified: 0 },
+    },
+  }));
+});
