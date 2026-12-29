@@ -720,6 +720,51 @@ describe("reconnect reconciliation gate", () => {
     expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([]);
   });
 
+  it.each([
+    { name: "unchanged cloud", remote: alpha, expectedStatus: "ok", sends: 1 },
+    { name: "concurrent cloud edit", remote: { ...alpha, phone: "555-0199" }, expectedStatus: "error", sends: 0 },
+  ])("rechecks immediately after repeated reconnect during a stale read ($name)", async ({ remote, expectedStatus, sends }) => {
+    const { result } = await renderReadyPatients();
+    vi.useFakeTimers();
+    const staleRead = deferred();
+    const freshRead = deferred();
+    loadPatientsFromSupabase
+      .mockImplementationOnce(() => staleRead.promise)
+      .mockImplementationOnce(() => freshRead.promise);
+
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(2);
+    act(() => window.dispatchEvent(new Event("offline")));
+    await act(async () => {
+      await result.current.handleUpdatePatientInline(alpha.idNumber, { phone: "555-0128" });
+    });
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    act(() => window.dispatchEvent(new Event("offline")));
+    await act(async () => { window.dispatchEvent(new Event("online")); });
+    expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(2);
+
+    // The old read would report an unchanged record, but must not authorize
+    // replay after the connection generation has changed.
+    await act(async () => { staleRead.resolve([alpha, beta]); });
+    expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(3);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(upsertPatientBatch).not.toHaveBeenCalled();
+
+    await act(async () => { freshRead.resolve([remote, beta]); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(loadPatientsFromSupabase).toHaveBeenCalledTimes(3);
+    expect(upsertPatientBatch).toHaveBeenCalledTimes(sends);
+    expect(result.current.patients.find(p => p.idNumber === alpha.idNumber).phone).toBe("555-0128");
+    expect(result.current.cloudSyncStatusFor(alpha.idNumber)).toBe(expectedStatus);
+    if (sends) {
+      expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([]);
+    } else {
+      expect(idbSet.mock.lastCall[2][0][1].entries).toEqual([
+        expect.objectContaining({ patient: expect.objectContaining({ phone: "555-0128" }) }),
+      ]);
+    }
+  });
+
   it("retains the original patient and does not issue any cloud deletion for an unsupported ID change", async () => {
     const { result } = await renderReadyPatients();
     await act(async () => {

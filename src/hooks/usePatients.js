@@ -438,6 +438,14 @@ export function usePatients() {
         console.error("[patients] cloud load failed:", error);
       } finally {
         loadingCloud = false;
+        // A fresh online event may have arrived while the previous generation
+        // was still reading. Its handler could not start a concurrent read.
+        // Reconcile immediately now that the stale request has settled, rather
+        // than leaving the durable queue paused until the interval fires.
+        // Same-generation failures still use the existing bounded retry timer.
+        if (!cancelled && onlineRef.current && connectionVersion !== connectionGeneration) {
+          loadFromCloudAndMerge();
+        }
       }
     }
 
