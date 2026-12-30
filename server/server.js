@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
 import { createAiAuthorization, requireAiAuthorization } from "./aiAuthorization.js";
+import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
 
 dotenv.config();
 
@@ -15,6 +16,7 @@ process.on("unhandledRejection", () => {
 
 // ── App setup ─────────────────────────────────────────────────────────────────
 const app = express();
+app.disable("x-powered-by");
 
 // CORS: restrict to ALLOWED_ORIGIN in production; open in dev when not set.
 const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
@@ -26,7 +28,7 @@ const authorizeAi = createAiAuthorization({
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
 app.use("/api/ai", requireAiAuthorization(authorizeAi));
-app.use(express.json({ limit: "1mb" }));
+app.use(express.json({ limit: AI_JSON_LIMIT }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function requireApiKey(res) {
@@ -49,46 +51,6 @@ function buildChatPayload({ model, system, user, temperature = 0.3, max_tokens =
     temperature,
     max_tokens,
   };
-}
-
-/**
- * Calls the OpenAI chat completions API with a configurable timeout.
- * Throws on non-2xx responses, empty content, or timeout.
- */
-async function callOpenAI({ apiKey, payload, timeoutMs = 20_000 }) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let response;
-  try {
-    response = await fetch("https://api.openai.com/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-  } catch (fetchErr) {
-    if (fetchErr.name === "AbortError") {
-      throw new Error(`OpenAI request timed out after ${timeoutMs / 1000}s`);
-    }
-    throw fetchErr;
-  } finally {
-    clearTimeout(timer);
-  }
-
-  if (!response.ok) {
-    // Error bodies can echo input; keep only the upstream status in logs.
-    console.error(`[server] OpenAI API error ${response.status}`);
-    throw new Error(`OpenAI returned ${response.status}`);
-  }
-
-  const json = await response.json();
-  const content = String(json?.choices?.[0]?.message?.content || "").trim();
-  if (!content) throw new Error("OpenAI returned an empty response");
-  return content;
 }
 
 // ── Routes ────────────────────────────────────────────────────────────────────
@@ -294,6 +256,9 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     return res.status(500).json({ error: "Failed to improve text. Please try again." });
   }
 });
+
+// Generic error handler must be registered after parsing and route middleware.
+app.use(handleSafeHttpError);
 
 // ── Start ─────────────────────────────────────────────────────────────────────
 const port = Number(process.env.PORT || 3001);

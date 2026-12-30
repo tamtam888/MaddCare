@@ -26,6 +26,10 @@ jobs:
           node-version: '22'
           cache: npm
       - run: npm ci
+      - name: Install locked AI proxy dependencies and verify safe HTTP errors
+        run: |
+          npm ci --prefix server --ignore-scripts
+          node --test server/verify-http-safety.mjs
       - name: ESLint (zero warnings)
         run: npm run lint -- --max-warnings 0
         if: ${{ !cancelled() }}
@@ -79,6 +83,9 @@ jobs:
           npx playwright test tests/pilot-smoke.spec.js --project=chromium --reporter=line --retries=0
       - name: Audit production dependencies
         run: npm audit --omit=dev
+        if: ${{ !cancelled() }}
+      - name: Audit AI proxy dependencies
+        run: npm audit --prefix server --omit=dev
         if: ${{ !cancelled() }}
       - name: Audit all dependencies
         run: npm audit
