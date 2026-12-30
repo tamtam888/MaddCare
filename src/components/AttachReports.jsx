@@ -39,6 +39,8 @@ function PatientScopedReports({
   const [patientHeader, setPatientHeader] = useState("");
   const [reportText, setReportText] = useState("");
   const [kpi, setKpi] = useState(null);
+  const [reportReview, setReportReview] = useState(null);
+  const [reportApproved, setReportApproved] = useState(false);
 
   const selected = Array.isArray(selectedEntries) ? selectedEntries : [];
   const selectedCount = selected.length;
@@ -56,6 +58,8 @@ function PatientScopedReports({
     setPatientHeader("");
     setReportText("");
     setKpi(null);
+    setReportReview(null);
+    setReportApproved(false);
     setAiError("");
     setAiPreview(null);
   };
@@ -63,6 +67,8 @@ function PatientScopedReports({
   const clearReportOnly = () => {
     setReportText("");
     setKpi(null);
+    setReportReview(null);
+    setReportApproved(false);
     setAiError("");
     setAiPreview(null);
   };
@@ -94,6 +100,7 @@ function PatientScopedReports({
     lines.push("Reporting Period: ________________________");
 
     setPatientHeader(lines.join("\n"));
+    setReportApproved(false);
   };
 
   const toDeidentifiedVisit = (entry, index) => {
@@ -164,8 +171,22 @@ function PatientScopedReports({
     }, { ...patient, patientId });
   // Include local visit identity as well as the exact redacted request body.
   // This context is never sent to the AI service.
-  const reviewContext = JSON.stringify([selected.map(e => e?.id ?? null), outgoingPayload]);
+  const reviewContext = JSON.stringify([selected.map(e => [e?.id ?? null, e?.date ?? null,
+    e?.type ?? null, e?.title ?? null, e?.summary ?? null]), outgoingPayload]);
   const previewIsCurrent = aiPreview?.context === reviewContext;
+  const [observedReviewContext, setObservedReviewContext] = useState(reviewContext);
+  // A source change invalidates approval even if the therapist switches back
+  // to the original selection. Preserve the draft for manual comparison.
+  if (observedReviewContext !== reviewContext) {
+    setObservedReviewContext(reviewContext);
+    setReportApproved(false);
+  }
+  const sourceIsCurrent = reportReview?.context === reviewContext &&
+    reportReview?.accountEpoch === currentPilotIdentityEpoch();
+  const canFinalizeReport = canUseReport && !isGenerating &&
+    (!reportReview || (sourceIsCurrent && reportApproved));
+  const canFinalizeNow = () => canFinalizeReport &&
+    (!reportReview || reportReview.accountEpoch === currentPilotIdentityEpoch());
 
   useLayoutEffect(() => {
     return () => activeRequest.current?.abort();
@@ -211,6 +232,8 @@ function PatientScopedReports({
 
       setReportText(nextReportText);
       setKpi(nextKpi);
+      setReportReview({ context: reviewContext, payload: outgoing, accountEpoch });
+      setReportApproved(false);
     } catch {
       if (mounted.current && !controller.signal.aborted) {
         setAiError("Failed to generate AI report. Check server logs and API key.");
@@ -345,6 +368,8 @@ function PatientScopedReports({
   }
 
   const handleDownloadPdf = async () => {
+    if (!canFinalizeNow()) return;
+    const exportEpoch = currentPilotIdentityEpoch();
     const content = String(reportText || "").trim();
     if (!content) return;
 
@@ -468,11 +493,13 @@ function PatientScopedReports({
     }
 
     const bytes = await pdfDoc.save();
+    if (!mounted.current || currentPilotIdentityEpoch() !== exportEpoch) return;
     const blob = new Blob([bytes], { type: "application/pdf" });
     downloadBlob(blob, "treatment-report.pdf");
   };
 
   const handleSendEmail = () => {
+    if (!canFinalizeNow()) return;
     const subject = encodeURIComponent("Treatment Report");
     const bodyParts = [];
 
@@ -505,6 +532,7 @@ function PatientScopedReports({
   };
 
   const handleSaveToPatient = () => {
+    if (!canFinalizeNow()) return;
     const content = String(reportText || "").trim();
     if (!content) return;
 
@@ -547,7 +575,7 @@ function PatientScopedReports({
       <textarea
         className="reports-textarea reports-textarea-patient"
         value={patientHeader}
-        onChange={(e) => setPatientHeader(e.target.value)}
+        onChange={(e) => { setPatientHeader(e.target.value); setReportApproved(false); }}
         placeholder={`Example:\nPatient Name: ${safePatientName}\nPatient ID: ${String(patientId || "")}\nDOB: ${formatDateDMY(new Date())}\nTherapist: ...\nReporting Period: ...`}
       />
 
@@ -580,28 +608,55 @@ function PatientScopedReports({
         </div>
       )}
 
-      <textarea
-        className="reports-textarea reports-textarea-report"
-        value={reportText}
-        onChange={(e) => setReportText(e.target.value)}
-        placeholder={t('reportPlaceholder')}
-      />
+      <div className={reportReview ? "reports-review-grid" : undefined}>
+        {reportReview && (
+          <div className="reports-review-source">
+            <label htmlFor="report-ai-source">{t('reportAiSource')}</label>
+            <textarea id="report-ai-source" className="reports-textarea reports-textarea-report"
+              readOnly value={JSON.stringify(reportReview.payload, null, 2)} />
+          </div>
+        )}
+        <div className="reports-review-draft">
+          {reportReview && <label htmlFor="report-ai-draft">{t('reportAiDraft')}</label>}
+          <textarea
+            id="report-ai-draft"
+            className="reports-textarea reports-textarea-report"
+            value={reportText}
+            disabled={isGenerating}
+            onChange={(e) => { setReportText(e.target.value); setReportApproved(false); }}
+            placeholder={t('reportPlaceholder')}
+          />
+        </div>
+      </div>
+
+      {reportReview && (
+        <div className="reports-review-approval">
+          <p>{t('reportAiReviewInstructions')}</p>
+          {!sourceIsCurrent && <p role="status">{t('reportAiSourceStale')}</p>}
+          <label>
+            <input type="checkbox" checked={sourceIsCurrent && reportApproved}
+              disabled={!sourceIsCurrent || !canUseReport || isGenerating}
+              onChange={(e) => setReportApproved(e.target.checked)} />
+            <span>{t('reportAiApprove')}</span>
+          </label>
+        </div>
+      )}
 
       <div className="reports-actions-bottom">
-        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canUseReport}>
+        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canFinalizeReport}>
           {t('reportSaveToPatient')}
         </button>
-        <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canUseReport}>
+        <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canFinalizeReport}>
           {t('reportDownloadPdf')}
         </button>
-        <button type="button" className="reports-pill" onClick={handleSendEmail} disabled={!canUseReport}>
+        <button type="button" className="reports-pill" onClick={handleSendEmail} disabled={!canFinalizeReport}>
           {t('reportSendEmail')}
         </button>
         <button
           type="button"
           className="reports-pill reports-pill-muted"
           onClick={clearReportOnly}
-          disabled={!canUseReport}
+          disabled={!canUseReport || isGenerating}
         >
           {t('clear')}
         </button>

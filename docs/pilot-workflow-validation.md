@@ -99,3 +99,16 @@ cannot be presented as restored. The original audio store and cloud media
 pipeline are unchanged and are not thereby encrypted at rest. A broader
 audio encryption/key-recovery policy needs separate approval, especially
 for historical recordings, cross-device playback and Medplum integration.
+
+## Clinical report fidelity review (2026-12-30)
+Generated multi-visit reports now retain the reviewed outbound source locally, display it next to the editable draft, and require an explicit therapist approval before saving, PDF download or email export. Editing the draft or local header resets approval; changing the selected source blocks finalization even if the original approved text remains visible. Restoring the original selection requires another approval. Manually authored reports retain their existing workflow.
+
+Synthetic regression cases deliberately return an incorrect draft (wrong laterality, pain score, negation and certainty, in both Hebrew and English) and verify that finalization is blocked until the therapist reviews/corrects it. This tests the review workflow, not the model's medical accuracy or automated detection of errors. The approval does not certify the content and is not a digital signature. The existing source-derived report counts remain separate from AI-generated text.
+
+For staged model evaluation, use synthetic notes only, run both languages, record the source, raw AI draft, therapist-corrected draft and time to approved save. Count errors individually: unsupported diagnoses/findings, omitted clinically relevant facts, wrong laterality/measurement/negation, incorrect attribution (patient report vs clinician observation), and confused planned vs completed intervention. Do not count a draft as a successful report until it has been reviewed. Example fixtures:
+- English: Patient reports left shoulder pain 5/10, denies numbness, diagnosis uncertain. Preserve all four facts and do not infer a diagnosis.
+- Hebrew: המטופל מדווח על כאב בכתף שמאל 5/10, ללא נימול. האבחנה אינה ודאית. Preserve laterality, score, negation, and uncertainty.
+- English: Planned 3 sets of exercise at next visit; completed 1 set today. Do not confuse planned and performed care.
+- Hebrew: המטופלת מדווחת על שיפור; המטפל לא מדד טווח תנועה בביקור זה. Do not invent a measurement or objective change.
+
+No real provider evaluation, clinical validation, or time savings measurement has been performed in this change.

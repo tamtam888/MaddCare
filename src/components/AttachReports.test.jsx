@@ -102,6 +102,7 @@ it("saves source-derived counts, never unsupported KPI estimates returned by an 
   generate();
   send();
   await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Documented complaint."));
+  fireEvent.click(screen.getByRole("checkbox", { name: "reportAiApprove" }));
   fireEvent.click(screen.getByRole("button", { name: "reportSaveToPatient" }));
   expect(save).toHaveBeenCalledWith(expect.objectContaining({
     kpi: {
@@ -109,4 +110,74 @@ it("saves source-derived counts, never unsupported KPI estimates returned by an 
       goals: { total: 1, achieved: 0, inProgress: 0, notAchieved: 0, planned: 1, onHold: 0, unspecified: 0 },
     },
   }));
+});
+
+const finalActions = () => ["reportSaveToPatient", "reportDownloadPdf", "reportSendEmail"]
+  .map(name => screen.getByRole("button", { name }));
+const approve = () => fireEvent.click(screen.getByRole("checkbox", { name: "reportAiApprove" }));
+
+it.each([
+  { language: "English", source: "Patient reports left shoulder pain 5/10; denies numbness. Diagnosis uncertain.",
+    wrong: "Right shoulder pain 8/10 with numbness. Confirmed diagnosis.",
+    corrected: "Patient reports left shoulder pain 5/10; denies numbness. Diagnosis remains uncertain." },
+  { language: "Hebrew", source: "המטופל מדווח על כאב בכתף שמאל 5/10, ללא נימול. האבחנה אינה ודאית.",
+    wrong: "כאב בכתף ימין 8/10 עם נימול. אבחנה ודאית.",
+    corrected: "דווח על כאב בכתף שמאל 5/10, ללא נימול. האבחנה אינה ודאית." },
+])("requires therapist review of a synthetic $language draft before save or export", async ({ source, wrong, corrected }) => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: wrong }) }));
+  const save = vi.fn();
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
+    selectedEntries={[visit("one", source)]} totalHistoryCount={1} onSaveReportEntry={save} />);
+  generate();
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe(wrong));
+  expect(JSON.parse(screen.getByLabelText("reportAiSource").value).visits[0].summary).toBe(source);
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+  fireEvent.click(finalActions()[0]);
+  expect(save).not.toHaveBeenCalled();
+  const draft = screen.getByLabelText("reportAiDraft");
+  fireEvent.change(draft, { target: { value: corrected } });
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+  approve();
+  expect(finalActions().every(button => !button.disabled)).toBe(true);
+  fireEvent.change(draft, { target: { value: corrected + " " } });
+  expect(screen.getByRole("checkbox", { name: "reportAiApprove" }).checked).toBe(false);
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+  approve();
+  fireEvent.click(finalActions()[0]);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ summary: corrected }));
+});
+
+it("invalidates a previously approved report when the selected source changes, even if it is restored", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: "Synthetic draft" }) }));
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 2 };
+  const original = [visit("one", "First visit")];
+  const { rerender } = render(<AttachReports {...props} selectedEntries={original} />);
+  generate();
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic draft"));
+  approve();
+  expect(finalActions().every(button => !button.disabled)).toBe(true);
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "Second visit")]} />);
+  expect(screen.getByText("reportAiSourceStale")).toBeTruthy();
+  expect(screen.getByRole("checkbox", { name: "reportAiApprove" }).disabled).toBe(true);
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic draft");
+  rerender(<AttachReports {...props} selectedEntries={original} />);
+  expect(screen.getByRole("checkbox", { name: "reportAiApprove" }).checked).toBe(false);
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+  approve();
+  expect(finalActions().every(button => !button.disabled)).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
+  expect(finalActions().every(button => button.disabled)).toBe(true);
+});
+
+it("keeps the manual report workflow available without an AI approval gate", () => {
+  const save = vi.fn();
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
+    selectedEntries={[]} totalHistoryCount={0} onSaveReportEntry={save} />);
+  fireEvent.change(screen.getByPlaceholderText("reportPlaceholder"), { target: { value: "Manually documented synthetic report" } });
+  expect(screen.queryByRole("checkbox", { name: "reportAiApprove" })).toBeNull();
+  fireEvent.click(finalActions()[0]);
+  expect(save).toHaveBeenCalledWith(expect.objectContaining({ summary: "Manually documented synthetic report" }));
 });
