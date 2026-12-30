@@ -69,19 +69,29 @@ export function createAiAuthorization({ supabaseUrl, publicKey, fetchImpl = glob
       if (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0]?.active !== true ||
           profiles[0].national_id !== trusted.nationalId || profiles[0].role !== trusted.role) return { status: 403 };
       if (claims.exp <= now()) return { status: 401 };
-      return { status: 200 };
+      return { status: 200, userId: user.id };
     } catch {
       return { status: 503 };
     }
   };
 }
 
-export function requireAiAuthorization(authorize) {
+export function requireAiAuthorization(authorize, checkRateLimit) {
   return async (req, res, next) => {
     res.setHeader("Cache-Control", "no-store");
     let status;
-    try { ({ status } = await authorize(req.get("authorization"))); }
-    catch { status = 503; }
+    try {
+      const result = await authorize(req.get("authorization"));
+      status = result.status;
+      if (status === 200 && checkRateLimit) {
+        const rate = checkRateLimit(result.userId);
+        if (rate.status === 429) {
+          res.setHeader("Retry-After", String(rate.retryAfter));
+          return res.status(429).json({ error: "AI_RATE_LIMITED" });
+        }
+        if (rate.status !== 200) status = 503;
+      }
+    } catch { status = 503; }
     if (status === 200) return next();
     const code = status === 401 ? "AUTH_REQUIRED" : status === 403 ? "CLINICAL_ACCESS_REQUIRED" : "AUTH_UNAVAILABLE";
     return res.status(status === 401 || status === 403 ? status : 503).json({ error: code });

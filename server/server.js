@@ -5,6 +5,7 @@ import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
 import { createAiAuthorization, requireAiAuthorization } from "./aiAuthorization.js";
 import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
+import { createAiRateLimiter } from "./aiRateLimit.js";
 
 dotenv.config();
 
@@ -27,7 +28,7 @@ const authorizeAi = createAiAuthorization({
   publicKey: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY,
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
-app.use("/api/ai", requireAiAuthorization(authorizeAi));
+app.use("/api/ai", requireAiAuthorization(authorizeAi, createAiRateLimiter()));
 app.use(express.json({ limit: AI_JSON_LIMIT }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

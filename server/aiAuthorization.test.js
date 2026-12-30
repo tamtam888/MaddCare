@@ -23,7 +23,7 @@ describe("AI proxy fail-closed authorization (mocked transport)", () => {
   it("uses the exact verified token for Auth and the caller-scoped profile read", async () => {
     const { fetchImpl, authorize } = fixture();
     const header = bearer();
-    expect(await authorize(header)).toEqual({ status: 200 });
+    expect(await authorize(header)).toEqual({ status: 200, userId });
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(fetchImpl.mock.calls[0][0]).toBe(origin + "/auth/v1/user");
     const profileUrl = new URL(fetchImpl.mock.calls[1][0]);
@@ -56,7 +56,7 @@ describe("AI proxy fail-closed authorization (mocked transport)", () => {
     fetchImpl.mockReset()
       .mockResolvedValueOnce(response({ ...user, app_metadata: admin }))
       .mockResolvedValueOnce(response([{ ...profiles[0], role: "admin" }]));
-    expect(await authorize(bearer({ ...claims, app_metadata: admin }))).toEqual({ status: 200 });
+    expect(await authorize(bearer({ ...claims, app_metadata: admin }))).toEqual({ status: 200, userId });
   });
 
   it("never trusts a forged token even if its decoded claims look valid", async () => {
