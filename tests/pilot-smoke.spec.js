@@ -748,3 +748,42 @@ test("encrypted treatment checkpoint recovers recording bytes after the original
     return result.patients?.find(p => p.idNumber === "synthetic-audio-patient")?.history?.map(h => Boolean(h.audioData));
   }).toEqual([true]);
 });
+
+for (const language of ["en", "he"]) {
+  test(`long synthetic contact fields fit a 320px patient record (${language})`, async ({ page }) => {
+    const email = "synthetic-contact-" + "long".repeat(12) + "@example.invalid";
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(({ lang, email }) => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-contact", firstName: "Synthetic", lastName: "Contact",
+          therapistId: "synthetic-owner", email, history: [], reports: [], carePlans: [] },
+      ]));
+    }, { lang: language, email });
+    await page.goto(baseURL + "/patients/synthetic-contact");
+    const title = language === "he" ? /^פרטי מטופל$/ : /^Patient details$/;
+    const details = page.locator(".pd-card").filter({ has: page.locator(".pd-title", { hasText: title }) });
+    await details.locator(".pd-header-btn").click();
+    const button = details.getByRole("button", { name: email, exact: true });
+    await expect(button).toBeVisible();
+    await expect(button).toHaveCSS("overflow-wrap", "anywhere");
+    const box = await button.boundingBox();
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(321);
+    await button.click();
+    const input = details.locator("input.inline-input");
+    await expect(input).toHaveValue(email);
+    await expect(input).toHaveCSS("font-size", "16px");
+    const editor = await input.boundingBox();
+    expect(editor.height).toBeGreaterThanOrEqual(44);
+    expect(editor.x).toBeGreaterThanOrEqual(0);
+    expect(editor.x + editor.width).toBeLessThanOrEqual(321);
+    await input.blur();
+    await expect(button).toBeVisible();
+  });
+}

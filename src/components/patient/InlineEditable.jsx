@@ -20,7 +20,8 @@ export default function InlineEditable({
 
   if (!editing) {
     return (
-      <span
+      <button
+        type="button"
         className={`editable-field ${className}`}
         onClick={() => {
           setOriginal(value ?? "");
@@ -29,7 +30,7 @@ export default function InlineEditable({
         }}
       >
         {String(value ?? "").trim().length ? value : placeholder}
-      </span>
+      </button>
     );
   }
 

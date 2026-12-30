@@ -8,6 +8,18 @@ import PatientHeader from "./PatientHeader";
 afterEach(cleanup);
 
 describe("InlineEditable regression", () => {
+  it("provides a focusable native editing button without submitting a form", () => {
+    const submit = vi.fn((event) => event.preventDefault());
+    render(<form onSubmit={submit}><InlineEditable value="Synthetic contact" /></form>);
+    const button = screen.getByRole("button", { name: "Synthetic contact" });
+    expect(button.type).toBe("button");
+    button.focus();
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(document.activeElement).toBe(screen.getByRole("textbox"));
+    expect(submit).not.toHaveBeenCalled();
+  });
+
   it("starts editing the latest displayed value after a prop change", () => {
     const onChange = vi.fn();
     const { rerender } = render(<InlineEditable value="Original" onChange={onChange} />);

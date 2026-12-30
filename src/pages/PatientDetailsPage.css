@@ -509,7 +509,7 @@
 }
 
 .pd-close-btn {
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 /* Stage 7.5 Media drawer */
@@ -737,4 +737,82 @@ html[dir="rtl"] .pd-header-btn {
   .pd-primary-actions .patients-toolbar-button { min-height: 44px; white-space: normal; }
   .pd-primary-actions .pd-treatment-primary { flex-basis: 100%; justify-content: center; }
   .pd-secondary-actions .patients-toolbar-button { min-height: 44px; white-space: normal; }
+}
+
+/* Keep contact editing and privacy information usable on narrow screens. */
+.patient-details-page .editable-field {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.patient-details-page .editable-field:hover {
+  background-color: #f3f4f6;
+}
+.patient-details-page .editable-field:focus-visible {
+  outline: 2px solid #5145a6;
+  outline-offset: 2px;
+}
+.patient-details-page .privacy-inline-notice:not(.privacy-inline-notice--neutral) {
+  color: #4b5563;
+}
+.patient-details-page .privacy-inline-notice {
+  font-size: .875rem;
+}
+@media (max-width: 640px) {
+  .patient-details-page .meta-chip,
+  .patient-details-page .status-pill {
+    white-space: normal;
+    max-width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    box-sizing: border-box;
+  }
+  .patient-details-page .meta-chip {
+    display: inline-block;
+  }
+  .patient-details-page .pd-header-left,
+  .patient-details-page .pd-actions-grid,
+  .patient-details-page .details-row-inline,
+  .patient-details-page .status-row {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .patient-details-page .details-value,
+  .patient-details-page .pd-subtitle,
+  .patient-details-page .intake-detail-value,
+  .patient-details-page .intake-answer-value {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .patient-details-page .inline-input,
+  .patient-details-page .text-area,
+  .patient-details-page .status-select {
+    box-sizing: border-box;
+    max-width: 100%;
+    font-size: 16px;
+  }
+  .patient-details-page .inline-input,
+  .patient-details-page .status-select,
+  .patient-details-page .editable-field,
+  .patient-details-page .patients-toolbar-button,
+  .patient-details-page .intake-view-btn {
+    min-height: 44px;
+    max-width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+  }
+  .patient-details-page .intake-detail-grid,
+  .patient-details-page .intake-answer-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: .25rem;
+  }
+  .patient-details-page .intake-detail-label,
+  .patient-details-page .intake-answer-key {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
 }
