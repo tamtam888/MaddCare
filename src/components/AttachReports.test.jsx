@@ -52,7 +52,7 @@ it("clears prior patient draft and prevents a late AI response from appearing in
   let resolveRequest;
   const fetchMock = vi.fn(() => new Promise(resolve => { resolveRequest = resolve; }));
   vi.stubGlobal("fetch", fetchMock);
-  const save = vi.fn();
+  const save = vi.fn().mockResolvedValue(true);
   const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 1, onSaveReportEntry: save };
   const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First visit")]} />);
   fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
@@ -95,7 +95,7 @@ it("saves source-derived counts, never unsupported KPI estimates returned by an 
         overallTrend: "Improving", reportingPeriod: "Last year", goals: { achieved: 20 } },
     }),
   }));
-  const save = vi.fn();
+  const save = vi.fn().mockResolvedValue(true);
   render(<AttachReports patient={{ ...syntheticPatient, carePlan: { goals: [{ title: "Fixture goal", status: "Planned" }] } }}
     patientId={syntheticPatient.idNumber} selectedEntries={[visit("one", "Documented pain")]}
     totalHistoryCount={2} onSaveReportEntry={save} />);
@@ -125,7 +125,7 @@ it.each([
     corrected: "דווח על כאב בכתף שמאל 5/10, ללא נימול. האבחנה אינה ודאית." },
 ])("requires therapist review of a synthetic $language draft before save or export", async ({ source, wrong, corrected }) => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: wrong }) }));
-  const save = vi.fn();
+  const save = vi.fn().mockResolvedValue(true);
   render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
     selectedEntries={[visit("one", source)]} totalHistoryCount={1} onSaveReportEntry={save} />);
   generate();
@@ -173,11 +173,58 @@ it("invalidates a previously approved report when the selected source changes, e
 });
 
 it("keeps the manual report workflow available without an AI approval gate", () => {
-  const save = vi.fn();
+  const save = vi.fn().mockResolvedValue(true);
   render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
     selectedEntries={[]} totalHistoryCount={0} onSaveReportEntry={save} />);
   fireEvent.change(screen.getByPlaceholderText("reportPlaceholder"), { target: { value: "Manually documented synthetic report" } });
   expect(screen.queryByRole("checkbox", { name: "reportAiApprove" })).toBeNull();
   fireEvent.click(finalActions()[0]);
   expect(save).toHaveBeenCalledWith(expect.objectContaining({ summary: "Manually documented synthetic report" }));
+});
+
+it("retains an approved report after a failed local save and retries the same entry without duplicates", async () => {
+  let finishFirst;
+  const save = vi.fn().mockImplementationOnce(() => new Promise(resolve => { finishFirst = resolve; }))
+    .mockResolvedValueOnce(true);
+  const clear = vi.fn();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: "Synthetic report" }) }));
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber,
+    selectedEntries: [visit("one", "Synthetic visit")], totalHistoryCount: 1,
+    onSaveReportEntry: save, onClearSelected: clear };
+  const { rerender } = render(<AttachReports {...props} />);
+  generate();
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic report"));
+  approve();
+  fireEvent.click(screen.getByRole("button", { name: "reportSaveToPatient" }));
+  expect(screen.getByRole("button", { name: "reportSaving" }).disabled).toBe(true);
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic report");
+  expect(clear).not.toHaveBeenCalled();
+  // The patient history can include the optimistic report before storage succeeds.
+  rerender(<AttachReports {...props} totalHistoryCount={2} />);
+  await act(async () => finishFirst(false));
+  expect(screen.getByText("reportSaveFailed")).toBeTruthy();
+  expect(screen.getByPlaceholderText("reportPlaceholder").disabled).toBe(true);
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic report");
+  fireEvent.click(screen.getByRole("button", { name: "reportRetrySave" }));
+  await screen.findByText("reportSavedLocally");
+  expect(save).toHaveBeenCalledTimes(2);
+  expect(save.mock.calls[1][0]).toEqual(save.mock.calls[0][0]);
+  expect(clear).toHaveBeenCalledTimes(1);
+  expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("");
+});
+
+it("does not clear a different selection when a pending report save completes", async () => {
+  let finish;
+  const save = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const clear = vi.fn();
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber,
+    totalHistoryCount: 2, onSaveReportEntry: save, onClearSelected: clear };
+  const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First")]} />);
+  fireEvent.change(screen.getByPlaceholderText("reportPlaceholder"), { target: { value: "Synthetic manual report" } });
+  fireEvent.click(screen.getByRole("button", { name: "reportSaveToPatient" }));
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "Second")]} />);
+  await act(async () => finish(true));
+  expect(clear).not.toHaveBeenCalled();
+  expect(screen.getByText("reportSavedLocally")).toBeTruthy();
 });

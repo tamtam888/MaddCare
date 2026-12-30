@@ -376,6 +376,10 @@ export const translations = {
     reportGenerateWithCount: 'Generate AI Report ({{count}})',
     reportPlaceholder: 'Write your report here, or generate it from selected visits...',
     reportSaveToPatient: 'Save to Patient',
+    reportSaving: 'Saving report...',
+    reportRetrySave: 'Retry same report',
+    reportSaveFailed: 'The report was not confirmed saved locally. The submitted draft is retained; retry the same report.',
+    reportSavedLocally: 'Report saved on this device. Cloud sync is tracked separately.',
     reportDownloadPdf: 'Download PDF',
     reportSendEmail: 'Send Email',
 
@@ -947,6 +951,10 @@ export const translations = {
     reportGenerateWithCount: 'צור דוח AI ({{count}})',
     reportPlaceholder: 'כתוב את הדוח כאן, או צור אותו מהביקורים שנבחרו...',
     reportSaveToPatient: 'שמור למטופל',
+    reportSaving: 'שומר את הדוח...',
+    reportRetrySave: 'נסה לשמור שוב את אותו דוח',
+    reportSaveFailed: 'שמירת הדוח במכשיר לא אושרה. הטיוטה שהוגשה נשמרה במסך ואפשר לנסות שוב את אותו דוח.',
+    reportSavedLocally: 'הדוח נשמר במכשיר. מצב הסנכרון לענן מוצג בנפרד.',
     reportDownloadPdf: 'הורד PDF',
     reportSendEmail: 'שלח אימייל',
 

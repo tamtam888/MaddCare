@@ -1136,7 +1136,7 @@ export function usePatients() {
 
   const handleSaveReportEntry = async (idNumber, reportEntry) => {
     const trimmedId = trimId(idNumber);
-    if (!trimmedId) return;
+    if (!trimmedId || !getPatients().some(p => trimId(p.idNumber) === trimmedId)) return false;
 
     const now = new Date().toISOString();
 
@@ -1155,7 +1155,7 @@ export function usePatients() {
 
     let updatedPatientRef = null;
 
-    updatePatientsWithSave((prev) =>
+    const saved = await updatePatientsWithSave((prev) =>
       prev.map((p) => {
         if (trimId(p.idNumber) !== trimmedId) return p;
 
@@ -1177,30 +1177,46 @@ export function usePatients() {
       [trimmedId]
     );
 
-    if (!hasMedplumSession() || !updatedPatientRef) return;
+    if (!saved || !updatedPatientRef) return false;
+    if (!hasMedplumSession()) return true;
 
-    try {
-      const medplumId = await ensureMedplumPatient(updatedPatientRef);
-      if (!medplumId) return;
+    // A confirmed local report must not wait for an external FHIR request.
+    void (async () => {
+      try {
+        const assertCurrent = () => {
+          const current = findPatientById(trimmedId);
+          if (!activeRef.current || patientJournalKey(getCurrentIdentity()) !== journalKey ||
+              !current || current.id !== updatedPatientRef.id ||
+              !filterPatientsByIdentity([current], identity.therapistId, identity.isAdmin).length) {
+            throw new Error("Patient sync access changed");
+          }
+        };
+        if (!syntheticAuth) await requirePatientMediaAccess(updatedPatientRef);
+        assertCurrent();
+        const medplumId = await ensureMedplumPatient(updatedPatientRef);
+        assertCurrent();
+        if (!medplumId) return;
 
-      const subjectRef = `Patient/${medplumId}`;
-      const dedupeKey = `${trimmedId}:report:${rep.id}`;
+        const subjectRef = `Patient/${medplumId}`;
+        const dedupeKey = `${trimmedId}:report:${rep.id}`;
 
-      const dr = reportToDiagnosticReport({ ...updatedPatientRef, medplumId }, rep, 0);
-      dr.subject = { reference: subjectRef };
-      dr.identifier = [
-        ...(Array.isArray(dr.identifier) ? dr.identifier : []),
-        { system: APP_IDENTIFIER_SYSTEM, value: dedupeKey },
-      ];
+        const dr = reportToDiagnosticReport({ ...updatedPatientRef, medplumId }, rep, 0);
+        dr.subject = { reference: subjectRef };
+        dr.identifier = [
+          ...(Array.isArray(dr.identifier) ? dr.identifier : []),
+          { system: APP_IDENTIFIER_SYSTEM, value: dedupeKey },
+        ];
 
-      await createIfMissing("DiagnosticReport", APP_IDENTIFIER_SYSTEM, dedupeKey, dr);
-    } catch (error) {
-      console.error("[handleSaveReportEntry] Medplum sync failed:", error);
-    }
+        await createIfMissing("DiagnosticReport", APP_IDENTIFIER_SYSTEM, dedupeKey, dr);
+      } catch {
+        console.error("[handleSaveReportEntry] Medplum sync failed");
+      }
+    })();
+    return true;
   };
 
   const handleAddReport = async (idNumber, reportMeta) => {
-    await handleSaveReportEntry(idNumber, reportMeta);
+    return handleSaveReportEntry(idNumber, reportMeta);
   };
 
   const handleDeleteReport = (idNumber, reportId) => {

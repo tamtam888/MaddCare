@@ -112,3 +112,6 @@ For staged model evaluation, use synthetic notes only, run both languages, recor
 - Hebrew: המטופלת מדווחת על שיפור; המטפל לא מדד טווח תנועה בביקור זה. Do not invent a measurement or objective change.
 
 No real provider evaluation, clinical validation, or time savings measurement has been performed in this change.
+
+## Confirmed report persistence (2026-12-30)
+Report saving now waits for the local cache and durable journal commit. The editor retains the submitted report and its stable entry ID after a failed write, locks editing until that exact entry is retried, and clears it only after local confirmation. Multiple submissions are prevented; a new history selection is not cleared by an older confirmation. Local success does not claim cloud or Medplum success. FHIR report sync runs separately after local confirmation with existing patient/account checks. Synthetic tests cover a failed local write, a retry without duplicate reports/history, and a changed selection during save; manual device and actual service checks remain release gates.

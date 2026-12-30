@@ -627,15 +627,14 @@ function PatientDetailsSession({
             medplumPatientId={medplumPatientId}
             onSaveReportEntry={(entry) => {
               const patientId = currentPatient?.idNumber;
-              if (!patientId) return;
+              if (!patientId) return false;
 
-              // Saving a report must not change another screen's selection.
+              // Propagate the durable-save result to the report editor.
               if (typeof handleSaveReportEntry === "function") {
-                handleSaveReportEntry(patientId, entry);
-                return;
+                return handleSaveReportEntry(patientId, entry);
               }
 
-              updateHistory(current => {
+              return updateHistory(current => {
                 const existingIndex = current.findIndex(
                   x => String(x?.id || "") === String(entry?.id || "")
                 );

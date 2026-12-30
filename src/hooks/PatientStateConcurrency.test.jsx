@@ -507,6 +507,25 @@ describe("demographic form patches", () => {
 });
 
 describe("clinical entry identity and shared sync guard", () => {
+  it("confirms report persistence, retains its stable ID on retry and never syncs failed local writes to Medplum", async () => {
+    const { result } = await renderReadyPatients();
+    medplum.getAccessToken.mockReturnValue("synthetic-token-for-test");
+    const entry = { id: "retry-report", title: "Synthetic report", summary: "Synthetic text" };
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    idbSet.mockRejectedValueOnce(new Error("synthetic storage failure"));
+    await act(async () => {
+      expect(await result.current.handleSaveReportEntry(alpha.idNumber, entry)).toBe(false);
+    });
+    expect(ensureMedplumPatient).not.toHaveBeenCalled();
+    medplum.getAccessToken.mockReturnValue(null);
+    await act(async () => {
+      expect(await result.current.handleSaveReportEntry(alpha.idNumber, entry)).toBe(true);
+    });
+    const patient = result.current.patients.find(p => p.idNumber === alpha.idNumber);
+    expect(patient.reports.filter(r => r.id === entry.id)).toHaveLength(1);
+    expect(patient.history.filter(h => h.id === entry.id)).toHaveLength(1);
+  });
+
   it("updates an existing report and history entry without duplicating them", async () => {
     const { result } = await renderReadyPatients();
     medplum.getAccessToken.mockReturnValue(null);

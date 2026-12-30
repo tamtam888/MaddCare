@@ -41,9 +41,16 @@ function PatientScopedReports({
   const [kpi, setKpi] = useState(null);
   const [reportReview, setReportReview] = useState(null);
   const [reportApproved, setReportApproved] = useState(false);
+  const [pendingReport, setPendingReport] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState("");
+  const savingRef = useRef(false);
 
   const selected = Array.isArray(selectedEntries) ? selectedEntries : [];
   const selectedCount = selected.length;
+  const selectionKey = JSON.stringify(selected.map(e => e?.id ?? null));
+  const latestSelection = useRef(selectionKey);
+  useLayoutEffect(() => { latestSelection.current = selectionKey; }, [selectionKey]);
 
   const safePatientName = useMemo(() => {
     const first = String(patient?.firstName || "").trim();
@@ -60,6 +67,7 @@ function PatientScopedReports({
     setKpi(null);
     setReportReview(null);
     setReportApproved(false);
+    setSaveMessage("");
     setAiError("");
     setAiPreview(null);
   };
@@ -69,6 +77,7 @@ function PatientScopedReports({
     setKpi(null);
     setReportReview(null);
     setReportApproved(false);
+    setSaveMessage("");
     setAiError("");
     setAiPreview(null);
   };
@@ -183,23 +192,25 @@ function PatientScopedReports({
   }
   const sourceIsCurrent = reportReview?.context === reviewContext &&
     reportReview?.accountEpoch === currentPilotIdentityEpoch();
-  const canFinalizeReport = canUseReport && !isGenerating &&
+  const canFinalizeReport = canUseReport && !isGenerating && !pendingReport && !isSaving &&
     (!reportReview || (sourceIsCurrent && reportApproved));
   const canFinalizeNow = () => canFinalizeReport &&
     (!reportReview || reportReview.accountEpoch === currentPilotIdentityEpoch());
+  const canSaveReport = !isSaving && (pendingReport
+    ? pendingReport.epoch === currentPilotIdentityEpoch() : canFinalizeReport);
 
   useLayoutEffect(() => {
     return () => activeRequest.current?.abort();
   }, [reviewContext]);
 
   const handlePrepareAiReport = () => {
-    if (selectedCount === 0 || isGenerating) return;
+    if (selectedCount === 0 || isGenerating || pendingReport) return;
     setAiError("");
     setAiPreview({ context: reviewContext, payload: outgoingPayload });
   };
 
   const handleGenerateAiReport = async () => {
-    if (selectedCount === 0 || !previewIsCurrent || activeRequest.current) return;
+    if (selectedCount === 0 || !previewIsCurrent || activeRequest.current || pendingReport) return;
     const outgoing = aiPreview.payload;
     const controller = new AbortController();
     const accountEpoch = currentPilotIdentityEpoch();
@@ -531,32 +542,49 @@ function PatientScopedReports({
     window.location.href = `mailto:?subject=${subject}&body=${body}`;
   };
 
-  const handleSaveToPatient = () => {
-    if (!canFinalizeNow()) return;
-    const content = String(reportText || "").trim();
-    if (!content) return;
-
-    const entry = {
-      id: crypto?.randomUUID?.() ?? `r_${Date.now()}_${Math.random().toString(16).slice(2)}`,
-      type: "report",
-      date: new Date().toISOString(),
-      title: "Treatment report",
-      summary: content,
-      kpi: kpi && typeof kpi === "object" ? kpi : null,
-      audioUrl: "",
-      audioData: null,
-      audioId: "",
+  const handleSaveToPatient = async () => {
+    if (savingRef.current || typeof onSaveReportEntry !== "function") return;
+    if (!pendingReport && !canFinalizeNow()) return;
+    const epoch = currentPilotIdentityEpoch();
+    if (pendingReport && pendingReport.epoch !== epoch) return;
+    // Retry the exact approved entry, not a second report or edited draft.
+    const submission = pendingReport || {
+      epoch, selectionKey,
+      entry: {
+        id: crypto?.randomUUID?.() ?? `r_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        type: "report",
+        date: new Date().toISOString(),
+        title: "Treatment report",
+        summary: String(reportText || "").trim(),
+        kpi: kpi && typeof kpi === "object" ? kpi : null,
+        audioUrl: "",
+        audioData: null,
+        audioId: "",
+      },
     };
-
-    if (typeof onSaveReportEntry === "function") {
-      onSaveReportEntry(entry);
+    if (!submission.entry.summary) return;
+    savingRef.current = true;
+    setPendingReport(submission);
+    setIsSaving(true);
+    setSaveMessage("");
+    try {
+      const saved = await onSaveReportEntry(submission.entry);
+      if (!mounted.current || currentPilotIdentityEpoch() !== epoch) return;
+      if (saved !== true) {
+        setSaveMessage(t('reportSaveFailed'));
+        return;
+      }
+      setPendingReport(null);
+      clearAll();
+      // Do not clear a new selection made while the save was pending.
+      if (latestSelection.current === submission.selectionKey) onClearSelected?.();
+      setSaveMessage(t('reportSavedLocally'));
+    } catch {
+      if (mounted.current && currentPilotIdentityEpoch() === epoch) setSaveMessage(t('reportSaveFailed'));
+    } finally {
+      savingRef.current = false;
+      if (mounted.current && currentPilotIdentityEpoch() === epoch) setIsSaving(false);
     }
-
-    if (typeof onClearSelected === "function") {
-      onClearSelected();
-    }
-
-    clearAll();
   };
 
   return (
@@ -565,7 +593,7 @@ function PatientScopedReports({
         <div className="reports-top-left">
           <div className="reports-kicker">{t('reportInsertPatientDetails')}</div>
           <div className="reports-actions-row">
-            <button type="button" className="reports-pill" onClick={fillPatientDetailsLocal}>
+            <button type="button" className="reports-pill" onClick={fillPatientDetailsLocal} disabled={Boolean(pendingReport)}>
               {t('reportFillPatientDetails')}
             </button>
           </div>
@@ -575,6 +603,7 @@ function PatientScopedReports({
       <textarea
         className="reports-textarea reports-textarea-patient"
         value={patientHeader}
+        disabled={Boolean(pendingReport)}
         onChange={(e) => { setPatientHeader(e.target.value); setReportApproved(false); }}
         placeholder={`Example:\nPatient Name: ${safePatientName}\nPatient ID: ${String(patientId || "")}\nDOB: ${formatDateDMY(new Date())}\nTherapist: ...\nReporting Period: ...`}
       />
@@ -588,7 +617,7 @@ function PatientScopedReports({
         type="button"
         className="reports-pill"
         onClick={handlePrepareAiReport}
-        disabled={selectedCount === 0 || isGenerating || previewIsCurrent}
+        disabled={selectedCount === 0 || isGenerating || previewIsCurrent || Boolean(pendingReport)}
         title={selectedCount === 0 ? t('reportSelectVisitsFirst') : t('reportGenerateFromSelected')}
       >
         {isGenerating ? t('reportGenerating') : t('reportGenerateWithCount').replace('{{count}}', selectedCount)}
@@ -622,7 +651,7 @@ function PatientScopedReports({
             id="report-ai-draft"
             className="reports-textarea reports-textarea-report"
             value={reportText}
-            disabled={isGenerating}
+            disabled={isGenerating || Boolean(pendingReport)}
             onChange={(e) => { setReportText(e.target.value); setReportApproved(false); }}
             placeholder={t('reportPlaceholder')}
           />
@@ -635,7 +664,7 @@ function PatientScopedReports({
           {!sourceIsCurrent && <p role="status">{t('reportAiSourceStale')}</p>}
           <label>
             <input type="checkbox" checked={sourceIsCurrent && reportApproved}
-              disabled={!sourceIsCurrent || !canUseReport || isGenerating}
+              disabled={!sourceIsCurrent || !canUseReport || isGenerating || Boolean(pendingReport)}
               onChange={(e) => setReportApproved(e.target.checked)} />
             <span>{t('reportAiApprove')}</span>
           </label>
@@ -643,8 +672,8 @@ function PatientScopedReports({
       )}
 
       <div className="reports-actions-bottom">
-        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canFinalizeReport}>
-          {t('reportSaveToPatient')}
+        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canSaveReport}>
+          {t(isSaving ? 'reportSaving' : pendingReport ? 'reportRetrySave' : 'reportSaveToPatient')}
         </button>
         <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canFinalizeReport}>
           {t('reportDownloadPdf')}
@@ -656,12 +685,13 @@ function PatientScopedReports({
           type="button"
           className="reports-pill reports-pill-muted"
           onClick={clearReportOnly}
-          disabled={!canUseReport || isGenerating}
+          disabled={!canUseReport || isGenerating || Boolean(pendingReport)}
         >
           {t('clear')}
         </button>
       </div>
 
+      {saveMessage && <p role="status">{saveMessage}</p>}
       {aiError && (
         <div className="reports-errors">
           <div className="reports-error">{aiError}</div>
