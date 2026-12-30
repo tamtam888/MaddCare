@@ -6,6 +6,12 @@ import express from "express";
 import { requireAiAuthorization } from "./aiAuthorization.js";
 import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
 
+const syntheticPayload = {
+  model: "gpt-4o-mini",
+  messages: [{ role: "system", content: "Synthetic instructions" }, { role: "user", content: "Synthetic note" }],
+  temperature: 0.2, max_tokens: 800,
+};
+
 test("authorized malformed, oversized and unsupported JSON never echoes clinical input", async () => {
   const app = express();
   let calls = 0;
@@ -52,7 +58,7 @@ test("provider transport denies redirects and never reads error bodies", async (
   let errorRead = false;
   let count = 0;
   let observed;
-  const args = { apiKey: "synthetic-key", payload: { text: "synthetic note" } };
+  const args = { apiKey: "synthetic-key", payload: syntheticPayload };
   await assert.rejects(callOpenAI({ ...args, fetchImpl: async (url, options) => {
     count++;
     observed = { url, options };
@@ -71,7 +77,7 @@ test("provider transport denies redirects and never reads error bodies", async (
 });
 
 test("provider timeout remains active during response body processing", async () => {
-  await assert.rejects(callOpenAI({ apiKey: "synthetic-key", payload: {}, timeoutMs: 20,
+  await assert.rejects(callOpenAI({ apiKey: "synthetic-key", payload: syntheticPayload, timeoutMs: 20,
     fetchImpl: async (_url, options) => ({
       ok: true,
       json: () => new Promise((_resolve, reject) => {

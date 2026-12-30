@@ -3,6 +3,7 @@ import cors from "cors";
 import dotenv from "dotenv";
 import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
+import { prepareReportInput } from "./reportInput.js";
 import { createAiAuthorization, requireAiAuthorization } from "./aiAuthorization.js";
 import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
 import { createAiRateLimiter } from "./aiRateLimit.js";
@@ -76,38 +77,7 @@ app.post("/api/ai/treatment-report", async (req, res) => {
         ? req.body.carePlan
         : null;
 
-    const safeVisits = visits.slice(0, 30).map((v) => ({
-      visitNo:  Number(v?.visitNo || 0),
-      type:     String(v?.type    || "other").slice(0, 40),
-      date:     String(v?.date    || "").slice(0, 20),
-      title:    String(v?.title   || "").slice(0, 160),
-      summary:  String(v?.summary || "").slice(0, 2200),
-      hasAudio: Boolean(v?.hasAudio),
-    }));
-
-    const safeCarePlan = carePlan
-      ? {
-          goals: Array.isArray(carePlan?.goals)
-            ? carePlan.goals
-                .map((g) => ({
-                  title:  String(g?.title  || "").slice(0, 180),
-                  status: String(g?.status || "").slice(0, 60),
-                  target: String(g?.target || "").slice(0, 40),
-                  notes:  String(g?.notes  || "").slice(0, 500),
-                }))
-                .slice(0, 30)
-            : [],
-          exercises: Array.isArray(carePlan?.exercises)
-            ? carePlan.exercises
-                .map((ex) => ({
-                  name:         String(ex?.name         || "").slice(0, 160),
-                  instructions: String(ex?.instructions || "").slice(0, 700),
-                  dosage:       String(ex?.dosage       || "").slice(0, 120),
-                }))
-                .slice(0, 60)
-            : [],
-        }
-      : null;
+    const { safeVisits, safeCarePlan } = prepareReportInput(visits, carePlan);
 
     const model = process.env.OPENAI_MODEL || "gpt-4o-mini";
 

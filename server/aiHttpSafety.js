@@ -26,13 +26,30 @@ export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImp
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // Both clinical routes use one system instruction and one reviewed text
+    // message. Never forward optional metadata, user IDs or storage flags.
+    const { model, messages, temperature, max_tokens } = payload ?? {};
+    if (typeof model !== "string" || !model ||
+        !Number.isFinite(temperature) || !Number.isSafeInteger(max_tokens) || max_tokens <= 0 ||
+        !Array.isArray(messages) || messages.length !== 2 ||
+        messages[0]?.role !== "system" || messages[1]?.role !== "user" ||
+        !messages.every(message => typeof message.content === "string")) {
+      throw new Error("Invalid clinical provider payload");
+    }
+    const providerPayload = {
+      model,
+      messages: messages.map(({ role, content }) => ({ role, content })),
+      temperature,
+      max_tokens,
+      store: false,
+    };
     const response = await fetchImpl("https://api.openai.com/v1/chat/completions", {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify(payload),
+      body: JSON.stringify(providerPayload),
       redirect: "error",
       cache: "no-store",
       signal: controller.signal,
