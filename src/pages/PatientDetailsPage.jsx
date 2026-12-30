@@ -665,7 +665,11 @@ function PatientDetailsSession({
             >
               <option value="">-- select therapist --</option>
               {therapists
-                .filter((t) => t.idNumber !== currentPatient.therapistId)
+                .filter((therapist) => therapist.idNumber &&
+                  therapist.idNumber !== currentPatient.therapistId &&
+                  therapist.active !== false &&
+                  ["therapist", "admin"].includes(therapist.role) &&
+                  !(Array.isArray(currentPatient.allowedTherapists) && currentPatient.allowedTherapists.includes(therapist.idNumber)))
                 .map((t) => (
                   <option key={t.idNumber} value={t.idNumber}>
                     {t.fullName} ({t.username})
@@ -677,11 +681,11 @@ function PatientDetailsSession({
             {Array.isArray(currentPatient.allowedTherapists) &&
             currentPatient.allowedTherapists.length > 0 ? (
               currentPatient.allowedTherapists.map((tid) => {
-                const t = therapists.find((x) => x.idNumber === tid);
+                const sharedTherapist = therapists.find((x) => x.idNumber === tid);
                 return (
                   <div key={tid} className="details-row-inline therapist-list-item">
                     <span className="details-value">
-                      {t ? `${t.fullName} (${t.username})` : tid}
+                      {sharedTherapist ? `${sharedTherapist.fullName} (${sharedTherapist.username})` : tid}
                     </span>
                     <button
                       type="button"

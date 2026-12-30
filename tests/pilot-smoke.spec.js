@@ -76,6 +76,47 @@ test("existing synthetic local records migrate to real browser IndexedDB", async
   expect(original).toEqual([record]);
 });
 
+test("clinical admin can manage multiple therapists on the same patient without duplicates", async ({ page }) => {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem("mc_logged_in", "1");
+    localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+    localStorage.setItem("mc_therapistId", "900000009");
+    localStorage.setItem("mc_role", "admin");
+    localStorage.setItem("mc_ui_lang", "en");
+    localStorage.setItem("mc_therapists", JSON.stringify([
+      { idNumber: "900000001", fullName: "Synthetic Owner", username: "owner", role: "therapist" },
+      { idNumber: "900000002", fullName: "Synthetic B", username: "b", role: "therapist" },
+      { idNumber: "900000003", fullName: "Synthetic C", username: "c", role: "therapist" },
+      { idNumber: "900000004", fullName: "Synthetic Inactive", username: "inactive", role: "therapist", active: false },
+      { idNumber: "900000005", fullName: "Synthetic Directory", username: "directory", role: "system_admin" },
+    ]));
+    localStorage.setItem("patients", JSON.stringify([
+      { idNumber: "synthetic-shared", firstName: "Synthetic", lastName: "Shared", therapistId: "900000001",
+        allowedTherapists: ["900000002"], history: [], reports: [], carePlans: [] },
+    ]));
+  });
+  await page.goto(baseURL + "/patients/synthetic-shared");
+  const section = page.locator(".pd-card").filter({ has: page.getByRole("button", { name: /Shared access/ }) });
+  await section.getByRole("button", { name: /Shared access/ }).click();
+  const select = section.locator("select");
+  await expect(section.locator(".therapist-list-item")).toHaveCount(1);
+  await expect(section.locator(".therapist-list-item")).toContainText("Synthetic B");
+  await expect(select.locator('option[value="900000003"]')).toHaveCount(1);
+  for (const id of ["900000001", "900000002", "900000004", "900000005"]) {
+    await expect(select.locator(`option[value="${id}"]`)).toHaveCount(0);
+  }
+  await select.selectOption("900000003");
+  await expect(section.locator(".therapist-list-item")).toHaveCount(2);
+  await expect(section.locator(".therapist-list-item").filter({ hasText: "Synthetic C" })).toBeVisible();
+  await section.locator(".therapist-list-item").filter({ hasText: "Synthetic B" }).getByRole("button", { name: "Remove", exact: true }).click();
+  await expect(section.locator(".therapist-list-item")).toHaveCount(1);
+  await expect(section.locator(".therapist-list-item")).toContainText("Synthetic C");
+  expect(errors).toEqual([]);
+});
+
 test("patient workflow keeps edits, history and care plans isolated across routes", async ({ page }) => {
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
