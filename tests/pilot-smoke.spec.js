@@ -338,8 +338,36 @@ test("phone and tablet calendar keep selected appointment day and cleared time e
   }
 });
 
+for (const language of ["en", "he"]) {
+  test(`calendar notifications stay inside a narrow phone viewport (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript((lang) => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([]));
+    }, language);
+    await page.goto(baseURL + "/data/appointment");
+    const bell = page.locator(".mc-bell-button");
+    await expect(bell).toBeVisible();
+    const touch = await bell.boundingBox();
+    expect(touch.width).toBeGreaterThanOrEqual(44);
+    expect(touch.height).toBeGreaterThanOrEqual(44);
+    await bell.click();
+    const dialog = page.locator(".mc-notifications-popover");
+    await expect(dialog).toBeVisible();
+    const box = await dialog.boundingBox();
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(321);
+    await bell.click();
+    await expect(dialog).toHaveCount(0);
+  });
+}
+
 test("privacy consent checkbox follows language direction on a phone", async ({ page }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  await page.setViewportSize({ width: 320, height: 740 });
   await page.goto(baseURL);
   const checkbox = page.getByRole("checkbox");
   const labelText = page.locator(".privacy-gate-checkbox-text");
@@ -349,6 +377,12 @@ test("privacy consent checkbox follows language direction on a phone", async ({ 
     await page.getByRole("button", { name: language, exact: true }).click();
     await expect(page.locator(".privacy-gate-page")).toHaveAttribute("dir", rtl ? "rtl" : "ltr");
     await expect(checkbox).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(await page.locator(".privacy-gate-point").first().evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(14);
+    for (const selector of [".privacy-gate-lang-btn", ".privacy-gate-continue", ".privacy-gate-exit"]) {
+      const control = await page.locator(selector).first().boundingBox();
+      expect(control.height).toBeGreaterThanOrEqual(44);
+    }
     const box = await checkbox.boundingBox();
     const text = await labelText.boundingBox();
     expect(box).not.toBeNull();
