@@ -12,6 +12,22 @@ import { getCurrentIdentity, patientJournalKey } from "../utils/patientIdentity.
 import { currentPilotIdentityEpoch, isPilotLoggedIn } from "../lib/pilotSession.js";
 import { fetchReviewedAi } from "../lib/aiRequest.js";
 
+// Invalidate callbacks before stopping a recognition instance. Delayed browser
+// events must never restart capture or append text into a different draft.
+function releaseSpeechRecognition(recognitionRef, wantedRef, cancel = true) {
+  const recognition = recognitionRef.current;
+  wantedRef.current = false;
+  recognitionRef.current = null;
+  if (!recognition) return;
+  recognition.onresult = null;
+  recognition.onerror = null;
+  recognition.onend = null;
+  try {
+    if (cancel && typeof recognition.abort === "function") recognition.abort();
+    else recognition.stop();
+  } catch { /* Already stopped or unavailable. */ }
+}
+
 function pickMimeType() {
   const types = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/ogg"];
   return types.find((t) => window.MediaRecorder && MediaRecorder.isTypeSupported(t)) || "";
@@ -185,14 +201,17 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
 
   useEffect(() => {
     mountedRef.current = true;
+    const lockDictation = () => {
+      releaseSpeechRecognition(recognitionRef, dictationWantedRef);
+      setIsDictating(false);
+    };
+    window.addEventListener("mc-pilot-locked", lockDictation);
     return () => {
+      window.removeEventListener("mc-pilot-locked", lockDictation);
       mountedRef.current = false;
       try { mediaRecorderRef.current?.stop(); } catch { /* ignore */ }
       try { mediaRecorderRef.current?.stream?.getTracks?.().forEach((t) => t.stop()); } catch { /* ignore */ }
-      try {
-        dictationWantedRef.current = false;
-        recognitionRef.current?.stop();
-      } catch { /* ignore */ }
+      releaseSpeechRecognition(recognitionRef, dictationWantedRef);
       if (audioPreviewUrlRef.current) {
         try { URL.revokeObjectURL(audioPreviewUrlRef.current); } catch { /* ignore */ }
         audioPreviewUrlRef.current = "";
@@ -256,9 +275,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
   };
 
   const stopDictationIfRunning = () => {
-    if (!isDictating) return;
-    dictationWantedRef.current = false;
-    try { recognitionRef.current?.stop(); } catch { /* ignore */ }
+    if (!recognitionRef.current) return;
+    releaseSpeechRecognition(recognitionRef, dictationWantedRef);
     setIsDictating(false);
   };
 
@@ -356,24 +374,57 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
   };
 
   const handleToggleDictation = () => {
-    if (!canUseSpeechRecognition || !selectedPatient || audioRestoring || recordingPhaseRef.current !== "idle") return;
+    if (!canUseSpeechRecognition || !patientKey || audioRestoring || recordingPhaseRef.current !== "idle") return;
 
-    if (isDictating) {
-      dictationWantedRef.current = false;
-      try { recognitionRef.current?.stop(); } catch { /* ignore */ }
+    if (recognitionRef.current) {
+      releaseSpeechRecognition(recognitionRef, dictationWantedRef, false);
       setIsDictating(false);
       setStatusMessage(t("dictationStopped"));
       return;
     }
 
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    const recognition = new SpeechRecognition();
+    // Browser speech recognition may send raw audio outside MedicalCare before
+    // the text redaction step. Require a separate, non-persistent confirmation.
+    if (!window.confirm(t("dictationStartConsent"))) return;
 
-    recognition.lang = dictationLang;
-    recognition.interimResults = true;
-    recognition.continuous = true;
+    const epoch = currentPilotIdentityEpoch();
+    const account = patientJournalKey(getCurrentIdentity());
+    if (!account) return;
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition;
+    try {
+      recognition = new SpeechRecognition();
+      recognition.lang = dictationLang;
+      recognition.interimResults = true;
+      recognition.continuous = true;
+    } catch {
+      setStatusMessage(t("dictationFailed"));
+      return;
+    }
+    const isCurrent = () => {
+      const patient = latestPatientRef.current;
+      const key = String(patient?.idNumber || patient?.id || "").trim();
+      return mountedRef.current && recognitionRef.current === recognition && dictationWantedRef.current &&
+        currentPilotIdentityEpoch() === epoch && patientJournalKey(getCurrentIdentity()) === account &&
+        key === patientKey && (patient?.id ?? key) === (selectedPatient?.id ?? patientKey);
+    };
+    const stopIfStale = () => {
+      if (isCurrent()) return false;
+      if (recognitionRef.current === recognition) {
+        releaseSpeechRecognition(recognitionRef, dictationWantedRef);
+        if (mountedRef.current) setIsDictating(false);
+      }
+      return true;
+    };
+    const fail = () => {
+      if (stopIfStale()) return;
+      releaseSpeechRecognition(recognitionRef, dictationWantedRef);
+      setIsDictating(false);
+      setStatusMessage(t("dictationFailed"));
+    };
 
     recognition.onresult = (event) => {
+      if (stopIfStale()) return;
       let chunk = "";
       for (let i = event.resultIndex; i < event.results.length; i += 1) {
         const r = event.results[i];
@@ -384,24 +435,11 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
       }
     };
 
-    recognition.onerror = (event) => {
-      console.error("SpeechRecognition error:", event?.error);
-      dictationWantedRef.current = false;
-      setIsDictating(false);
-      setStatusMessage(t("dictationFailed"));
-    };
-
+    recognition.onerror = fail;
     recognition.onend = () => {
-      if (dictationWantedRef.current) {
-        try {
-          recognition.start();
-          return;
-        } catch (e) {
-          console.error("SpeechRecognition restart failed:", e);
-          dictationWantedRef.current = false;
-        }
-      }
-      setIsDictating(false);
+      if (stopIfStale()) return;
+      try { recognition.start(); }
+      catch { fail(); }
     };
 
     recognitionRef.current = recognition;
@@ -411,12 +449,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
       recognition.start();
       setIsDictating(true);
       setStatusMessage(t("dictationInProgress"));
-    } catch (e) {
-      console.error("SpeechRecognition start failed:", e);
-      dictationWantedRef.current = false;
-      setIsDictating(false);
-      setStatusMessage(t("dictationFailed"));
-    }
+    } catch { fail(); }
   };
 
   const handlePrepareAi = () => {

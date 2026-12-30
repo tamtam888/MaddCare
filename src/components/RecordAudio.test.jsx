@@ -239,3 +239,45 @@ it("does not attach missing recovered audio and preserves the recovered text", a
   fireEvent.click(screen.getByRole("button", { name: "visitSaveNote" }));
   await waitFor(() => expect(save).toHaveBeenCalledWith(expect.objectContaining({ audioId: null, entryId: "fixture-entry" })));
 });
+
+it("does not start browser speech recognition until explicitly confirmed and rejects late callbacks after stopping", () => {
+  const instances = [];
+  class SyntheticRecognition {
+    constructor() {
+      this.start = vi.fn();
+      this.stop = vi.fn();
+      this.abort = vi.fn();
+      instances.push(this);
+    }
+  }
+  vi.stubGlobal("SpeechRecognition", SyntheticRecognition);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+  const view = render(<RecordAudio selectedPatient={{ idNumber: "synthetic-speech-a" }} onSaveTranscription={vi.fn()} />);
+  const source = screen.getByLabelText("visitSourceText");
+  fireEvent.change(source, { target: { value: "Typed synthetic note" } });
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  expect(confirm).toHaveBeenCalledWith("dictationStartConsent");
+  expect(instances).toHaveLength(0);
+  expect(source.value).toBe("Typed synthetic note");
+
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  const first = instances[0];
+  expect(first.start).toHaveBeenCalledTimes(1);
+  const lateResult = first.onresult;
+  const lateEnd = first.onend;
+  const event = text => ({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: text } }] });
+  act(() => first.onresult(event("confirmed synthetic speech")));
+  expect(source.value).toContain("confirmed synthetic speech");
+  fireEvent.click(screen.getByRole("button", { name: "dictationStop" }));
+  expect(first.stop).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  const second = instances[1];
+  act(() => { lateResult(event("stale synthetic speech")); lateEnd(); });
+  expect(source.value).not.toContain("stale synthetic speech");
+  expect(first.start).toHaveBeenCalledTimes(1);
+  act(() => window.dispatchEvent(new Event("mc-pilot-locked")));
+  expect(second.abort).toHaveBeenCalledTimes(1);
+  expect(second.onresult).toBeNull();
+  expect(screen.getByRole("button", { name: "dictationStart" })).toBeTruthy();
+  view.unmount();
+});
