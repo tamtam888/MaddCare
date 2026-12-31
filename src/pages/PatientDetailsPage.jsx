@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useNavigate, useParams } from "react-router-dom";
 import "./PatientDetailsPage.css";
 
 import CollapsibleBlock from "../components/patient/CollapsibleBlock";
+import PatientSectionShortcuts from "../components/patient/PatientSectionShortcuts";
 import InlineEditable from "../components/patient/InlineEditable";
 import PatientHeader from "../components/patient/PatientHeader";
 
@@ -95,6 +96,17 @@ function PatientDetailsSession({
   }, [patients, idNumberParam]);
 
   const [selectedHistoryIds, setSelectedHistoryIds] = useState(() => new Set());
+  const [quickSectionOpen, setQuickSectionOpen] = useState({ history: false, carePlan: false, reports: false });
+  const sectionHeaders = useRef({});
+  const changeQuickSection = (section, open) => setQuickSectionOpen(previous => ({ ...previous, [section]: open }));
+  const jumpToSection = section => {
+    changeQuickSection(section, true);
+    const header = sectionHeaders.current[section];
+    if (header) {
+      header.focus({ preventScroll: true });
+      header.scrollIntoView({ block: "start" });
+    }
+  };
   const [therapists, setTherapists] = useState([]);
   const [therapistsSyncError, setTherapistsSyncError] = useState(null);
   const [latestIntake, setLatestIntake] = useState(null);
@@ -292,14 +304,14 @@ function PatientDetailsSession({
 
   const historyCount = Array.isArray(currentPatient.history) ? currentPatient.history.length : 0;
   const selectedCount = selectedHistoryEntries.length;
-  const historySubtitle = `${selectedCount} selected • ${historyCount} entries`;
+  const historySubtitle = `${selectedCount} ${t("historySelectedCountLabel")} • ${historyCount} ${t("historyEntriesCountLabel")}`;
   const reportsUploadedCount = Array.isArray(currentPatient.reports) ? currentPatient.reports.length : 0;
-  const reportsSubtitle = `${selectedCount} selected • ${reportsUploadedCount} uploaded`;
+  const reportsSubtitle = `${selectedCount} ${t("historySelectedCountLabel")} • ${reportsUploadedCount} ${t("reportsUploadedCountLabel")}`;
 
   const detailsSubtitleParts = [];
-  if (String(currentPatient.phone || "").trim()) detailsSubtitleParts.push("phone");
-  if (String(currentPatient.email || "").trim()) detailsSubtitleParts.push("email");
-  if (String(currentPatient.address || "").trim()) detailsSubtitleParts.push("address");
+  if (String(currentPatient.phone || "").trim()) detailsSubtitleParts.push(t('labelPhone'));
+  if (String(currentPatient.email || "").trim()) detailsSubtitleParts.push(t('labelEmail'));
+  if (String(currentPatient.address || "").trim()) detailsSubtitleParts.push(t('labelAddress'));
   const detailsSubtitle = detailsSubtitleParts.length
     ? detailsSubtitleParts.join(" • ")
     : t('editContactDetails');
@@ -335,6 +347,8 @@ function PatientDetailsSession({
           {patientSyncStatus === 'error' && t('syncFailed')}
         </p>
       )}
+
+      <PatientSectionShortcuts onOpenSection={jumpToSection} />
 
       <div className="patient-sections-stack">
         <CollapsibleBlock title={t('patientDetailsSection')} subtitle={detailsSubtitle} defaultOpen={false}>
@@ -593,7 +607,9 @@ function PatientDetailsSession({
           </div>
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('historyTitle')} subtitle={historySubtitle} defaultOpen={false}>
+        <CollapsibleBlock title={t('historyTitle')} subtitle={historySubtitle}
+          open={quickSectionOpen.history} onOpenChange={open => changeQuickSection("history", open)}
+          headerRef={node => { sectionHeaders.current.history = node; }}>
           <PatientHistory
             patient={currentPatient}
             history={currentPatient.history || []}
@@ -603,7 +619,9 @@ function PatientDetailsSession({
           />
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('carePlanTitle')} subtitle={t('goalsAndExercises')} defaultOpen={false}>
+        <CollapsibleBlock title={t('carePlanTitle')} subtitle={t('goalsAndExercises')}
+          open={quickSectionOpen.carePlan} onOpenChange={open => changeQuickSection("carePlan", open)}
+          headerRef={node => { sectionHeaders.current.carePlan = node; }}>
           <CarePlanSection
             patient={currentPatient}
             onPatchPatient={patchPatient}
@@ -615,7 +633,9 @@ function PatientDetailsSession({
           <PatientDocuments patientKey={medplumPatientId} />
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('reportsTitle')} subtitle={reportsSubtitle} defaultOpen={false}>
+        <CollapsibleBlock title={t('reportsTitle')} subtitle={reportsSubtitle}
+          open={quickSectionOpen.reports} onOpenChange={open => changeQuickSection("reports", open)}
+          headerRef={node => { sectionHeaders.current.reports = node; }}>
           <AttachReports
             patient={currentPatient}
             patientId={currentPatient.idNumber}
@@ -663,7 +683,7 @@ function PatientDetailsSession({
                 e.target.value = "";
               }}
             >
-              <option value="">-- select therapist --</option>
+              <option value="">{t('selectTherapist')}</option>
               {therapists
                 .filter((therapist) => therapist.idNumber &&
                   therapist.idNumber !== currentPatient.therapistId &&

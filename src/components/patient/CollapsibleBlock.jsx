@@ -4,20 +4,30 @@ export default function CollapsibleBlock({
   title,
   subtitle = "",
   defaultOpen = false,
+  open: controlledOpen,
+  onOpenChange,
+  headerRef,
   children,
 }) {
   const rid = useId();
   const panelId = `pd_panel_${String(rid).replace(/:/g, "")}`;
   const btnId = `pd_btn_${String(rid).replace(/:/g, "")}`;
-  const [open, setOpen] = useState(Boolean(defaultOpen));
+  const [internalOpen, setInternalOpen] = useState(Boolean(defaultOpen));
+  const controlled = typeof controlledOpen === "boolean";
+  const open = controlled ? controlledOpen : internalOpen;
+  const toggle = () => {
+    if (controlled) onOpenChange?.(!open);
+    else setInternalOpen(value => !value);
+  };
 
   return (
     <div className="pd-card">
       <button
         id={btnId}
+        ref={headerRef}
         type="button"
         className="pd-header-btn"
-        onClick={() => setOpen((v) => !v)}
+        onClick={toggle}
         aria-expanded={open ? "true" : "false"}
         aria-controls={panelId}
       >

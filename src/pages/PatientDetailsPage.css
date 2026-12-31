@@ -816,3 +816,39 @@ html[dir="rtl"] .pd-header-btn {
     overflow-wrap: anywhere;
   }
 }
+
+/* Quick clinical navigation stays within the current patient record. */
+.pd-section-shortcuts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .45rem;
+  margin-block: .5rem 1rem;
+}
+.pd-section-shortcuts button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: .35rem;
+  min-width: 0;
+  min-height: 44px;
+  padding: .45rem;
+  border: 1px solid #d5ccec;
+  border-radius: 12px;
+  background: #fff;
+  color: #403277;
+  font: inherit;
+  font-size: .85rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+.pd-section-shortcuts button svg { flex-shrink: 0; }
+.pd-section-shortcuts button span { overflow-wrap: anywhere; min-width: 0; }
+.pd-section-shortcuts button:focus-visible,
+.patient-details-page .pd-header-btn:focus-visible {
+  outline: 2px solid #5145a6;
+  outline-offset: -2px;
+}
+.patient-details-page .pd-header-btn { scroll-margin-block-start: 1rem; }
+@media (max-width: 480px) {
+  .pd-section-shortcuts button { flex-direction: column; }
+}

@@ -834,3 +834,48 @@ for (const language of ["en", "he"]) {
     await expect(page).toHaveURL(/\/patients\/synthetic-directory$/);
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`patient record shortcuts open the correct section on a narrow phone (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-quick-a", firstName: "Synthetic", lastName: "Quick A", therapistId: "synthetic-owner",
+          history: [{ id: "synthetic-note", title: "Fixture note", type: "note", date: "2026-12-01" }], reports: [], carePlans: [] },
+        { idNumber: "synthetic-quick-b", firstName: "Synthetic", lastName: "Quick B", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients/synthetic-quick-a");
+    const shortcuts = page.locator(".pd-section-shortcuts");
+    const names = language === "he" ? ["היסטוריה", "תוכנית טיפול", "דוחות"] : ["History", "Care plan", "Reports"];
+    const header = name => page.locator(".pd-header-btn").filter({ has: page.locator(".pd-title", { hasText: new RegExp("^" + name + "$") }) });
+    for (const name of names) {
+      const shortcut = shortcuts.getByRole("button", { name, exact: true });
+      const bounds = await shortcut.boundingBox();
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(321);
+      await shortcut.click();
+      await expect(header(name)).toHaveAttribute("aria-expanded", "true");
+      await expect(header(name)).toBeFocused();
+      if (name === names[0]) await page.locator(".history-select-circle").check();
+    }
+    await expect(page.locator(".history-select-circle")).toBeChecked();
+    await expect(header(names[0])).toHaveAttribute("aria-expanded", "true");
+    await header(names[0]).click();
+    await expect(header(names[0])).toHaveAttribute("aria-expanded", "false");
+    await shortcuts.getByRole("button", { name: names[0], exact: true }).click();
+    await expect(header(names[0])).toHaveAttribute("aria-expanded", "true");
+    await expect(page).toHaveURL(/\/patients\/synthetic-quick-a$/);
+    await page.locator(".pd-close-btn").click();
+    await expect(page).toHaveURL(/\/patients$/);
+    await page.locator(".patient-row").filter({ hasText: "Synthetic Quick B" }).locator("button.patient-cell-name").click();
+    await expect(page).toHaveURL(/\/patients\/synthetic-quick-b$/);
+    for (const name of names) await expect(header(name)).toHaveAttribute("aria-expanded", "false");
+  });
+}
