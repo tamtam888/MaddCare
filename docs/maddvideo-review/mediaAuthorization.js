@@ -5,7 +5,7 @@ const PILOT_REF = "izuowmxsmpaxodookqib";
 const deny = status => ({ ok: false, status });
 
 export function createMediaAuthorizer({ createClient, authUrl, publishableKey, reviewedRls = false } = {}) {
-  return async ({ authorization, patientId, operation } = {}) => {
+  return async ({ authorization, patientId, operation, requireCurrentConsent = false } = {}) => {
     // Explicit rollout gate. Do not enable against the legacy permissive RLS.
     if (reviewedRls !== true || typeof createClient !== "function" ||
         authUrl !== `https://${PILOT_REF}.supabase.co` ||
@@ -53,7 +53,7 @@ export function createMediaAuthorizer({ createClient, authUrl, publishableKey, r
 
       // Recording and new uploads require current, recorded consent.
       // Historical read access is a separate retention-policy decision.
-      if (["capture", "upload"].includes(operation) &&
+      if ((["capture", "upload"].includes(operation) || requireCurrentConsent === true) &&
           (patient.video_consent !== true ||
            typeof patient.video_consent_date !== "string" ||
            !Number.isFinite(Date.parse(patient.video_consent_date)) ||
