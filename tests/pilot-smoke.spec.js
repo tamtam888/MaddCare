@@ -787,3 +787,50 @@ for (const language of ["en", "he"]) {
     await expect(button).toBeVisible();
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`patient directory actions remain available on a 320px phone (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-directory", firstName: "Synthetic", lastName: "Directory",
+          therapistId: "synthetic-owner", phone: "0500000000", history: [], reports: [], carePlans: [] },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients");
+    const row = page.locator(".patient-row");
+    await expect(row).toHaveCount(1);
+    const search = page.locator(".patients-search-input");
+    await expect(search).toHaveCSS("font-size", "16px");
+    const dir = language === "he" ? "rtl" : "ltr";
+    await expect(search).toHaveCSS("direction", dir);
+    await search.fill("not-a-fixture");
+    await expect(row).toHaveCount(0);
+    await search.fill("Synthetic");
+    await expect(row).toHaveCount(1);
+    for (const button of await row.locator(".patient-action-btn").all()) {
+      await expect(button).toBeVisible();
+      const box = await button.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(321);
+    }
+    page.once("dialog", async dialog => { expect(dialog.message()).toContain("synthetic-directory"); await dialog.dismiss(); });
+    await row.getByRole("button", { name: language === "he" ? "מחק" : "Delete", exact: true }).click();
+    await expect(row).toHaveCount(1);
+    await row.getByRole("button", { name: language === "he" ? "ערוך" : "Edit", exact: true }).click();
+    await expect(page.locator(".patient-form")).toBeVisible();
+    await expect(page).toHaveURL(/\/patients$/);
+    await page.locator(".form-cancel-btn").click();
+    await expect(page.locator(".patient-form")).toHaveCount(0);
+    await row.locator("button.patient-cell-name").focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/patients\/synthetic-directory$/);
+  });
+}

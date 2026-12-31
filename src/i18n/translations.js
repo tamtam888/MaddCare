@@ -493,6 +493,7 @@ export const translations = {
     colConditions: 'CONDITIONS',
     colLocation: 'LOCATION',
     viewHistory: 'View History',
+    patientDirectoryDeleteConfirm: 'Delete this patient record? This action may permanently remove clinical information. Confirm only if intended.',
 
     // PatientForm
     formError: 'Please fix the highlighted fields.',
@@ -1069,6 +1070,7 @@ export const translations = {
     colConditions: 'מצבים',
     colLocation: 'מיקום',
     viewHistory: 'צפה בהיסטוריה',
+    patientDirectoryDeleteConfirm: 'למחוק את תיק המטופל? פעולה זו עלולה למחוק מידע קליני לצמיתות. יש לאשר רק אם זו הכוונה.',
 
     // PatientForm
     formError: 'יש לתקן את השדות המסומנים.',

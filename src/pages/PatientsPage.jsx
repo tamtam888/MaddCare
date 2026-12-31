@@ -293,10 +293,11 @@ function PatientsPage(props) {
       </div>
 
       <div className="patients-search-wrapper">
-        <div className="patients-search-icon">🔍</div>
+        <div className="patients-search-icon" aria-hidden="true">🔍</div>
         <input
           className="patients-search-input"
           type="text"
+          aria-label={t('searchPatientsPlaceholder')}
           placeholder={t('searchPatientsPlaceholder')}
           value={searchTerm}
           onChange={(e) => setSearchTerm(e.target.value)}
