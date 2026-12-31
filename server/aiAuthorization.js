@@ -83,6 +83,7 @@ export function requireAiAuthorization(authorize, checkRateLimit) {
     try {
       const result = await authorize(req.get("authorization"));
       status = result.status;
+      if (status === 200 && !UUID.test(String(result.userId ?? ""))) status = 503;
       if (status === 200 && checkRateLimit) {
         const rate = checkRateLimit(result.userId);
         if (rate.status === 429) {
@@ -91,9 +92,34 @@ export function requireAiAuthorization(authorize, checkRateLimit) {
         }
         if (rate.status !== 200) status = 503;
       }
+      if (status === 200) req.aiVerifiedUserId = result.userId;
     } catch { status = 503; }
     if (status === 200) return next();
-    const code = status === 401 ? "AUTH_REQUIRED" : status === 403 ? "CLINICAL_ACCESS_REQUIRED" : "AUTH_UNAVAILABLE";
-    return res.status(status === 401 || status === 403 ? status : 503).json({ error: code });
+    return sendAiAuthorizationFailure(res, status);
   };
+}
+
+export function sendAiAuthorizationFailure(res, status) {
+  res.setHeader("Cache-Control", "no-store");
+  const code = status === 401 ? "AUTH_REQUIRED" : status === 403 ? "CLINICAL_ACCESS_REQUIRED" : "AUTH_UNAVAILABLE";
+  return res.status(status === 401 || status === 403 ? status : 503).json({ error: code });
+}
+
+// Revalidate the original, admitted account at both provider boundaries. Do not
+// debit the quota again, cache authorization, or expose an unauthorized result.
+export async function runRecheckedAi({ authorize, authorization, expectedUserId, invoke }) {
+  async function check() {
+    if (!UUID.test(String(expectedUserId ?? ""))) return 503;
+    try {
+      const result = await authorize(authorization);
+      if (result.status === 401 || result.status === 403) return result.status;
+      if (result.status !== 200) return 503;
+      return result.userId === expectedUserId ? 200 : 403;
+    } catch { return 503; }
+  }
+  const before = await check();
+  if (before !== 200) return { status: before };
+  const value = await invoke();
+  const after = await check();
+  return after === 200 ? { status: 200, value } : { status: after };
 }

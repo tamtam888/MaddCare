@@ -29,7 +29,7 @@ jobs:
       - name: Install locked AI proxy dependencies and verify safe HTTP errors
         run: |
           npm ci --prefix server --ignore-scripts
-          node --test server/verify-http-safety.mjs server/verify-ai-rate-limit.mjs server/verify-ai-payload.mjs
+          node --test server/verify-http-safety.mjs server/verify-ai-rate-limit.mjs server/verify-ai-revocation.mjs server/verify-ai-payload.mjs
       - name: ESLint (zero warnings)
         run: npm run lint -- --max-warnings 0
         if: ${{ !cancelled() }}

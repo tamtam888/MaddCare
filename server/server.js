@@ -4,7 +4,7 @@ import dotenv from "dotenv";
 import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
 import { prepareReportInput } from "./reportInput.js";
-import { createAiAuthorization, requireAiAuthorization } from "./aiAuthorization.js";
+import { createAiAuthorization, requireAiAuthorization, runRecheckedAi, sendAiAuthorizationFailure } from "./aiAuthorization.js";
 import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
 import { createAiRateLimiter } from "./aiRateLimit.js";
 
@@ -123,7 +123,13 @@ app.post("/api/ai/treatment-report", async (req, res) => {
     ].join("\n");
 
     const payload = buildChatPayload({ model, system, user, temperature: 0.2, max_tokens: 1400 });
-    const raw = await callOpenAI({ apiKey, payload });
+    const checked = await runRecheckedAi({
+      authorize: authorizeAi, authorization: req.get("authorization"),
+      expectedUserId: req.aiVerifiedUserId,
+      invoke: () => callOpenAI({ apiKey, payload }),
+    });
+    if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);
+    const raw = checked.value;
 
     const reportText = parseReportText(raw);
     if (!reportText) {
@@ -219,7 +225,13 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     ].join("\n");
 
     const payload = buildChatPayload({ model, system, user, temperature: 0.15, max_tokens: 800 });
-    const improved = await callOpenAI({ apiKey, payload });
+    const checked = await runRecheckedAi({
+      authorize: authorizeAi, authorization: req.get("authorization"),
+      expectedUserId: req.aiVerifiedUserId,
+      invoke: () => callOpenAI({ apiKey, payload }),
+    });
+    if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);
+    const improved = checked.value;
 
     return res.json({ text: improved });
   } catch {

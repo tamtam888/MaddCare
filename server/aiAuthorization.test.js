@@ -104,7 +104,7 @@ describe("AI proxy fail-closed authorization (mocked transport)", () => {
     for (const status of [401, 403, 503, 200]) {
       const next = vi.fn();
       const res = { setHeader: vi.fn(), status: vi.fn().mockReturnThis(), json: vi.fn() };
-      const middleware = requireAiAuthorization(async () => ({ status }));
+      const middleware = requireAiAuthorization(async () => ({ status, userId }));
       await middleware({ get: () => bearer() }, res, next);
       expect(res.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
       expect(next).toHaveBeenCalledTimes(status === 200 ? 1 : 0);

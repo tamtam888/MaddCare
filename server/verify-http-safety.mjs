@@ -15,7 +15,7 @@ const syntheticPayload = {
 test("authorized malformed, oversized and unsupported JSON never echoes clinical input", async () => {
   const app = express();
   let calls = 0;
-  app.use("/api/ai", requireAiAuthorization(async header => ({ status: header === "Bearer synthetic" ? 200 : 401 })));
+  app.use("/api/ai", requireAiAuthorization(async header => ({ status: header === "Bearer synthetic" ? 200 : 401, userId: "12345678-1234-1234-1234-123456789abc" })));
   app.use(express.json({ limit: AI_JSON_LIMIT }));
   app.post("/api/ai/improve-visit", (_req, res) => {
     calls++;
