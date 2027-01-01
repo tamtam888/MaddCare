@@ -22,7 +22,11 @@ function PatientScopedReports({
   onSaveReportEntry,
   totalHistoryCount,
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const he = lang === "he";
+  const [exportError, setExportError] = useState("");
+  const exportRevision = useRef(0);
+  const exporting = useRef(false);
   const [aiError, setAiError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiPreview, setAiPreview] = useState(null);
@@ -62,6 +66,7 @@ function PatientScopedReports({
   const canUseReport = Boolean(String(reportText || "").trim());
 
   const clearAll = () => {
+    setExportError("");
     setPatientHeader("");
     setReportText("");
     setKpi(null);
@@ -73,6 +78,8 @@ function PatientScopedReports({
   };
 
   const clearReportOnly = () => {
+    if (canUseReport && !window.confirm(he ? "לנקות את טיוטת הדוח? תוכן שלא נשמר יאבד." : "Clear the report draft? Unsaved content will be lost.")) return;
+    setExportError("");
     setReportText("");
     setKpi(null);
     setReportReview(null);
@@ -198,6 +205,8 @@ function PatientScopedReports({
     (!reportReview || reportReview.accountEpoch === currentPilotIdentityEpoch());
   const canSaveReport = !isSaving && (pendingReport
     ? pendingReport.epoch === currentPilotIdentityEpoch() : canFinalizeReport);
+  // A previous export must not complete after content, source or approval changes.
+  useLayoutEffect(() => { exportRevision.current += 1; }, [reportText, patientHeader, reviewContext, reportApproved, canFinalizeReport]);
 
   useLayoutEffect(() => {
     return () => activeRequest.current?.abort();
@@ -211,6 +220,7 @@ function PatientScopedReports({
 
   const handleGenerateAiReport = async () => {
     if (selectedCount === 0 || !previewIsCurrent || activeRequest.current || pendingReport) return;
+    if (canUseReport && !window.confirm(he ? "יצירת דוח חדש תחליף את הטיוטה הקיימת אם תצליח. להמשיך?" : "A successful new report will replace the existing draft. Continue?")) return;
     const outgoing = aiPreview.payload;
     const controller = new AbortController();
     const accountEpoch = currentPilotIdentityEpoch();
@@ -247,7 +257,7 @@ function PatientScopedReports({
       setReportApproved(false);
     } catch {
       if (mounted.current && !controller.signal.aborted) {
-        setAiError("Failed to generate AI report. Check server logs and API key.");
+        setAiError(he ? "לא ניתן ליצור דוח AI כרגע. הטיוטה הקיימת נשמרה במסך." : "Could not generate an AI report. The existing draft remains in the editor.");
       }
     } finally {
       if (activeRequest.current === controller) {
@@ -379,8 +389,23 @@ function PatientScopedReports({
   }
 
   const handleDownloadPdf = async () => {
-    if (!canFinalizeNow()) return;
-    const exportEpoch = currentPilotIdentityEpoch();
+    if (!canFinalizeNow() || exporting.current) return;
+    const revision = exportRevision.current;
+    const epoch = currentPilotIdentityEpoch();
+    exporting.current = true;
+    setExportError("");
+    try {
+      await buildAndDownloadPdf(revision, epoch);
+    } catch {
+      if (mounted.current && epoch === currentPilotIdentityEpoch() && revision === exportRevision.current) {
+        setExportError(he ? "לא ניתן לייצא את הדוח ל-PDF. ייתכן שהגופן הקיים אינו תומך בכל התווים. הטיוטה נשארה במסך." : "PDF export failed. The current font may not support all characters. Your draft remains in the editor.");
+      }
+    } finally {
+      exporting.current = false;
+    }
+  };
+
+  const buildAndDownloadPdf = async (revision, exportEpoch) => {
     const content = String(reportText || "").trim();
     if (!content) return;
 
@@ -504,7 +529,7 @@ function PatientScopedReports({
     }
 
     const bytes = await pdfDoc.save();
-    if (!mounted.current || currentPilotIdentityEpoch() !== exportEpoch) return;
+    if (!mounted.current || currentPilotIdentityEpoch() !== exportEpoch || exportRevision.current !== revision) return;
     const blob = new Blob([bytes], { type: "application/pdf" });
     downloadBlob(blob, "treatment-report.pdf");
   };
@@ -538,6 +563,7 @@ function PatientScopedReports({
     const content = String(reportText || "").trim();
     if (content) bodyParts.push(content);
 
+    if (!window.confirm(he ? "הדוח עשוי לכלול מידע רפואי מזהה. ייפתח יישום דואר חיצוני; בדקו את הנמען ואת אמצעי ההעברה לפני שליחה. להמשיך?" : "This report may contain identifiable medical information. An external email app will open; verify the recipient and sharing method before sending. Continue?")) return;
     const body = encodeURIComponent(bodyParts.join("\n"));
     window.location.href = `mailto:?subject=${subject}&body=${body}`;
   };
@@ -605,7 +631,9 @@ function PatientScopedReports({
         value={patientHeader}
         disabled={Boolean(pendingReport)}
         onChange={(e) => { setPatientHeader(e.target.value); setReportApproved(false); }}
-        placeholder={`Example:\nPatient Name: ${safePatientName}\nPatient ID: ${String(patientId || "")}\nDOB: ${formatDateDMY(new Date())}\nTherapist: ...\nReporting Period: ...`}
+        aria-label={t("reportInsertPatientDetails")}
+        dir="auto"
+        placeholder={he ? "שם המטופל / מזהה / תאריך לידה / מטפל / תקופת הדיווח" : "Patient name / ID / date of birth / therapist / reporting period"}
       />
 
       <div className="reports-divider" />
@@ -629,7 +657,7 @@ function PatientScopedReports({
       {previewIsCurrent && (
         <div className="reports-actions-row">
           <label htmlFor="report-ai-privacy-preview">{t('aiOutgoingPreview')}</label>
-          <textarea id="report-ai-privacy-preview" className="reports-textarea"
+          <textarea id="report-ai-privacy-preview" className="reports-textarea reports-json-preview" dir="ltr"
             readOnly value={JSON.stringify(aiPreview.payload, null, 2)} />
           <p>{t('aiOutgoingReview')}</p>
           <button type="button" className="reports-pill" onClick={handleGenerateAiReport}>{t('aiSendReviewed')}</button>
@@ -641,7 +669,7 @@ function PatientScopedReports({
         {reportReview && (
           <div className="reports-review-source">
             <label htmlFor="report-ai-source">{t('reportAiSource')}</label>
-            <textarea id="report-ai-source" className="reports-textarea reports-textarea-report"
+            <textarea id="report-ai-source" className="reports-textarea reports-textarea-report reports-json-preview" dir="ltr"
               readOnly value={JSON.stringify(reportReview.payload, null, 2)} />
           </div>
         )}
@@ -649,6 +677,8 @@ function PatientScopedReports({
           {reportReview && <label htmlFor="report-ai-draft">{t('reportAiDraft')}</label>}
           <textarea
             id="report-ai-draft"
+            aria-label={reportReview ? t("reportAiDraft") : t("reportPlaceholder")}
+            dir="auto"
             className="reports-textarea reports-textarea-report"
             value={reportText}
             disabled={isGenerating || Boolean(pendingReport)}
@@ -671,6 +701,9 @@ function PatientScopedReports({
         </div>
       )}
 
+      {saveMessage && <p role="status">{saveMessage}</p>}
+      {exportError && <p role="alert" className="reports-error">{exportError}</p>}
+      {aiError && <p role="alert" className="reports-error">{aiError}</p>}
       <div className="reports-actions-bottom">
         <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canSaveReport}>
           {t(isSaving ? 'reportSaving' : pendingReport ? 'reportRetrySave' : 'reportSaveToPatient')}
@@ -691,12 +724,7 @@ function PatientScopedReports({
         </button>
       </div>
 
-      {saveMessage && <p role="status">{saveMessage}</p>}
-      {aiError && (
-        <div className="reports-errors">
-          <div className="reports-error">{aiError}</div>
-        </div>
-      )}
+
     </div>
   );
 }

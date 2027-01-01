@@ -145,3 +145,7 @@ Localized displayed goal statuses (stored values unchanged), a scrollable narrow
 
 ### Mobile care plan exercises
 Readable instructions and scrolling editor, 44px touch controls, localized feedback and explicit minutes labels. Invalid numeric input and reversed date ranges cannot silently save; cancellation of deletion preserves exercises, and ambiguous IDs remain read-only. An open editor detects a changed exercise before saving; untouched date values are preserved exactly. This is a client-side stale-editor guard, not a cross-device synchronization guarantee. Existing save, schema and clinical fields unchanged. Six synthetic HE/EN component cases and two 320px browser cases added.
+
+
+### Mobile reports and local export safeguards
+Readable mobile text areas and actions, accessible labels, patient details no longer shown as placeholder values before explicit filling, localized confirmations before clearing/replacing drafts or opening an external email application. The latter is still an external transfer mechanism, not validated secure delivery. Async PDF completion is discarded if source/content/approval changes; failure retains draft and displays a generic localized error. Existing AI redaction, preview, approval, patient scope and durable-save retry flow are retained. Existing standard PDF font does not support Hebrew, which still requires a separately verified Unicode/RTL implementation. Three synthetic component and two narrow-screen browser cases added; no actual email or clinical content was transmitted.

@@ -3,7 +3,7 @@ import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-libra
 import { afterEach, expect, it, vi } from "vitest";
 import AttachReports from "./AttachReports";
 vi.mock("../i18n/LanguageContext",()=>({useLanguage:()=>({t:key=>key,lang:"he"})}));
-afterEach(()=>{cleanup();vi.unstubAllGlobals()});
+afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
 it("previews redacted selected clinical content, preserves local header, and sends only after approval",async()=>{
   const fetchMock=vi.fn().mockResolvedValue({ok:true,json:async()=>({reportText:"Clinical report.",kpi:{}})});
   vi.stubGlobal("fetch",fetchMock);
@@ -57,6 +57,7 @@ it("clears prior patient draft and prevents a late AI response from appearing in
   const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "First visit")]} />);
   fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
   fireEvent.change(screen.getByPlaceholderText("reportPlaceholder"), { target: { value: "Old patient draft" } });
+  vi.spyOn(window, "confirm").mockReturnValue(true);
   generate();
   send();
   const signal = fetchMock.mock.calls[0][1].signal;
@@ -227,4 +228,48 @@ it("does not clear a different selection when a pending report save completes", 
   await act(async () => finish(true));
   expect(clear).not.toHaveBeenCalled();
   expect(screen.getByText("reportSavedLocally")).toBeTruthy();
+});
+
+it("does not display identifying details or a misleading DOB until explicitly filled", () => {
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber} selectedEntries={[]} />);
+  const header = screen.getByLabelText("reportInsertPatientDetails");
+  expect(header.placeholder).not.toContain(syntheticPatient.idNumber);
+  expect(header.placeholder).not.toContain("Synthetic Test");
+  expect(header.value).toBe("");
+  fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
+  expect(header.value).toContain(syntheticPatient.idNumber);
+});
+
+it("keeps a draft if clear, external email or AI replacement is canceled", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
+    selectedEntries={[visit("one", "Fixture visit")]} totalHistoryCount={1} />);
+  const draft = screen.getByPlaceholderText("reportPlaceholder");
+  fireEvent.change(draft, { target: { value: "Synthetic existing draft" } });
+  fireEvent.click(screen.getByRole("button", { name: "clear" }));
+  expect(draft.value).toBe("Synthetic existing draft");
+  fireEvent.click(screen.getByRole("button", { name: "reportSendEmail" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  generate();
+  send();
+  expect(confirm).toHaveBeenCalledTimes(3);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(draft.value).toBe("Synthetic existing draft");
+  expect(screen.getByLabelText("aiOutgoingPreview")).toBeTruthy();
+  confirm.mockReturnValue(true);
+  fireEvent.click(screen.getByRole("button", { name: "clear" }));
+  expect(draft.value).toBe("");
+});
+
+it("reports a PDF font failure without losing draft or exposing raw errors", async () => {
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber} selectedEntries={[]} />);
+  const draft = screen.getByPlaceholderText("reportPlaceholder");
+  fireEvent.change(draft, { target: { value: "טיוטת דמה בעברית" } });
+  fireEvent.click(screen.getByRole("button", { name: "reportDownloadPdf" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toContain("PDF");
+  expect(alert.textContent).not.toContain("WinAnsi");
+  expect(draft.value).toBe("טיוטת דמה בעברית");
 });

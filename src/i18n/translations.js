@@ -369,9 +369,9 @@ export const translations = {
     localMediaOperationFailed: 'Could not complete the local media operation. Please try again.',
 
     // AttachReports
-    reportInsertPatientDetails: 'Insert / paste patient details (local only)',
+    reportInsertPatientDetails: 'Patient details (not sent to AI; included in exports)',
     reportFillPatientDetails: 'Fill Patient Details',
-    reportGenerateAi: 'Generate AI report (no patient identifiers are sent)',
+    reportGenerateAi: 'Prepare AI report (review redacted content before sending)',
     reportSelectVisitsFirst: 'Select visits from history first',
     reportGenerateFromSelected: 'Generate report from selected visits',
     reportGenerating: 'Generating...',
@@ -955,9 +955,9 @@ export const translations = {
     localMediaOperationFailed: 'פעולת המדיה המקומית לא הושלמה. יש לנסות שוב.',
 
     // AttachReports
-    reportInsertPatientDetails: 'הוסף / הדבק פרטי מטופל (מקומי בלבד)',
+    reportInsertPatientDetails: 'פרטי מטופל (לא נשלחים ל-AI; נכללים בייצוא)',
     reportFillPatientDetails: 'מלא פרטי מטופל',
-    reportGenerateAi: 'צור דוח AI (ללא מזהי מטופל)',
+    reportGenerateAi: 'הכנת דוח AI (יש לבדוק את התוכן לפני שליחה)',
     reportSelectVisitsFirst: 'בחר ביקורים מההיסטוריה תחילה',
     reportGenerateFromSelected: 'צור דוח מהביקורים שנבחרו',
     reportGenerating: 'מייצר...',

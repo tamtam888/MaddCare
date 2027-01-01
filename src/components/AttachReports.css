@@ -296,3 +296,22 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.reports-surface, .reports-top-left, .reports-review-source, .reports-review-draft {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.reports-surface p, .reports-surface label { overflow-wrap: anywhere; }
+.reports-json-preview { min-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reports-review-approval label { min-height: 44px; align-items: center; }
+.reports-review-approval input { width: 22px; height: 22px; }
+@media (max-width: 720px) {
+  .reports-top { flex-wrap: wrap; }
+  .reports-top-left, .reports-actions-row { width: 100%; min-width: 0; }
+  .reports-surface .reports-pill { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; }
+  .reports-actions-row .reports-pill, .reports-actions-bottom .reports-pill { flex: 1 1 auto; }
+  .reports-textarea { font-size: 16px; line-height: 1.5; }
+  .reports-textarea-patient { min-height: 112px; }
+  .reports-review-source .reports-textarea-report { min-height: 200px; }
+  .reports-textarea-report { min-height: 220px; }
+}

@@ -1045,3 +1045,40 @@ for (const language of ["en", "he"]) {
     await expect(row).toHaveCount(1);
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`reports mobile editor preserves drafts and hides identity placeholders (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-report", firstName: "Synthetic", lastName: "Report", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients/synthetic-report");
+    await page.locator(".pd-section-shortcuts").getByRole("button", { name: language === "he" ? "דוחות" : "Reports", exact: true }).click();
+    const panel = page.locator(".reports-surface");
+    const header = panel.locator(".reports-textarea-patient");
+    const draft = panel.locator("#report-ai-draft");
+    await expect(header).not.toHaveAttribute("placeholder", /synthetic-report|Synthetic Report/);
+    await expect(header).toHaveCSS("font-size", "16px");
+    await expect(draft).toHaveCSS("font-size", "16px");
+    await draft.fill(language === "he" ? "טיוטת דמה" : "Synthetic draft");
+    for (const button of await panel.locator("button").all()) {
+      const box = await button.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(321);
+    }
+    page.once("dialog", d => d.dismiss());
+    await panel.getByRole("button", { name: language === "he" ? "נקה" : "Clear", exact: true }).click();
+    await expect(draft).not.toHaveValue("");
+    page.once("dialog", d => d.dismiss());
+    await panel.getByRole("button", { name: language === "he" ? "שלח אימייל" : "Send Email", exact: true }).click();
+    await expect(draft).not.toHaveValue("");
+  });
+}
