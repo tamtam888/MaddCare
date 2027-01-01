@@ -71,7 +71,7 @@ test("provider transport denies redirects and never reads error bodies", async (
   assert.equal(observed.options.headers.Authorization, "Bearer synthetic-key");
   assert.equal(errorRead, false);
   const output = await callOpenAI({ ...args, fetchImpl: async () => ({
-    ok: true, json: async () => ({ choices: [{ message: { content: " Synthetic result " } }] }),
+    ok: true, json: async () => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: " Synthetic result " } }] }),
   }) });
   assert.equal(output, "Synthetic result");
 });
@@ -86,4 +86,26 @@ test("provider timeout remains active during response body processing", async ()
       }),
     }),
   }), /OpenAI request timed out/);
+});
+
+test("only a complete non-refused assistant text response can become a clinical draft", async () => {
+  const valid = { finish_reason: "stop", message: { role: "assistant", content: "Synthetic complete note", refusal: null } };
+  const bad = [
+    ...["length", "content_filter", "tool_calls", "function_call", undefined, null].map(reason => [{ ...valid, finish_reason: reason }]),
+    [{ ...valid, message: { ...valid.message, refusal: "Synthetic refusal" } }],
+    [{ ...valid, message: { ...valid.message, tool_calls: [{ id: "synthetic" }] } }],
+    [{ ...valid, message: { ...valid.message, function_call: { name: "synthetic" } } }],
+    [{ ...valid, message: { ...valid.message, role: "user" } }],
+    ...[null, "", " ", {}, ["Synthetic text"], 123].map(content => [{ ...valid, message: { ...valid.message, content } }]),
+    [], [valid, valid], null,
+  ];
+  for (const choices of bad) {
+    await assert.rejects(callOpenAI({ apiKey: "synthetic-key", payload: syntheticPayload,
+      fetchImpl: async () => ({ ok: true, json: async () => ({ choices }) }),
+    }), { message: "OpenAI request failed" });
+  }
+  const output = await callOpenAI({ apiKey: "synthetic-key", payload: syntheticPayload,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [valid] }) }),
+  });
+  assert.equal(output, "Synthetic complete note");
 });

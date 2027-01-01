@@ -60,9 +60,17 @@ export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImp
     }
     const json = await response.json();
     if (controller.signal.aborted) throw new Error("Deadline exceeded");
-    const content = String(json?.choices?.[0]?.message?.content || "").trim();
-    if (!content) throw new Error("OpenAI returned an empty response");
-    return content;
+    // A partial, filtered or refused completion must never be offered as
+    // a clinical draft. Reject unexpected response shapes as well.
+    const choice = Array.isArray(json?.choices) && json.choices.length === 1 ? json.choices[0] : null;
+    const message = choice?.message;
+    if (choice?.finish_reason !== "stop" || message?.role !== "assistant" ||
+        message.refusal != null || message.function_call != null ||
+        (message.tool_calls != null && (!Array.isArray(message.tool_calls) || message.tool_calls.length !== 0)) ||
+        typeof message.content !== "string" || !message.content.trim()) {
+      throw new Error("Invalid or incomplete clinical provider response");
+    }
+    return message.content.trim();
   } catch (error) {
     if (controller.signal.aborted || error?.name === "AbortError") {
       throw new Error("OpenAI request timed out");

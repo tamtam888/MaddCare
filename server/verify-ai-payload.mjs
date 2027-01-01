@@ -26,7 +26,7 @@ test("provider storage opt-out is mandatory and nonclinical metadata is stripped
       assert.deepEqual(JSON.parse(options.body), { ...payload, store: false });
       assert.equal(options.redirect, "error");
       assert.equal(options.cache, "no-store");
-      return { ok: true, json: async () => ({ choices: [{ message: { content: "Synthetic response" } }] }) };
+      return { ok: true, json: async () => ({ choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Synthetic response" } }] }) };
     },
   });
   assert.equal(result, "Synthetic response");
