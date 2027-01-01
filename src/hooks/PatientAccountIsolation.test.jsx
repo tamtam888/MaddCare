@@ -125,6 +125,29 @@ describe("verified account local storage boundaries", () => {
     expect(idbSet).not.toHaveBeenCalled();
   });
 
+  it("requires specific consent and blocks exports from a changed account", async () => {
+    fixture.db.set(cache(a), [pA, pB]);
+    const h = await ready();
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    h.result.current.handleExportPatients("en");
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("not encrypted"));
+    expect(click).not.toHaveBeenCalled();
+
+    confirm.mockImplementation(() => {
+      fixture.identity = b;
+      return true;
+    });
+    h.result.current.handleExportPatients("he");
+    expect(confirm).toHaveBeenLastCalledWith(expect.stringContaining("אינו מוצפן"));
+    expect(click).not.toHaveBeenCalled();
+
+    confirm.mockClear();
+    h.result.current.handleExportPatients();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(click).not.toHaveBeenCalled();
+  });
+
   it("does not fall back to legacy data after an empty or missing scoped backup", () => {
     localStorage.setItem("patients", JSON.stringify([pB]));
     safeWriteLocalBackup([pA], key(a));

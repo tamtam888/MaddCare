@@ -893,8 +893,18 @@ export function usePatients() {
     }
   };
 
-  const handleExportPatients = () => {
-    const safe = ensureArray(patients).map(normalizePatientPreserve);
+  const handleExportPatients = (lang = "en") => {
+    const he = lang === "he";
+    const sessionIsCurrent = () => activeRef.current && Boolean(journalKey) &&
+      localCacheReady.current && isPilotLoggedIn() &&
+      patientJournalKey(getCurrentIdentity()) === journalKey;
+    if (!sessionIsCurrent()) return;
+    if (!window.confirm(he
+      ? "קובץ JSON זה אינו מוצפן ועלול לכלול מידע רפואי מזהה. שמרו אותו רק במיקום מאובטח ומאושר. לגיבוי מומלץ להשתמש באפשרות הגיבוי המוצפן בהגדרות. להמשיך?"
+      : "This JSON file is not encrypted and may contain identifiable medical information. Save it only in an approved secure location. For backup, use the encrypted backup option in Settings. Continue?")) return;
+    if (!sessionIsCurrent()) return;
+    const safe = filterPatientsByIdentity(getPatients(), identity.therapistId, identity.isAdmin)
+      .map(normalizePatientPreserve);
     const json = JSON.stringify(safe, null, 2);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);

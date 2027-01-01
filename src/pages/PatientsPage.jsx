@@ -133,7 +133,7 @@ function PatientsPage(props) {
 
   function callExportPatients() {
     if (typeof handleExportPatients === "function") {
-      handleExportPatients();
+      handleExportPatients(lang);
       return;
     }
     if (typeof onExportPatients === "function") {
