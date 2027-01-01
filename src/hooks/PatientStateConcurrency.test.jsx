@@ -591,7 +591,7 @@ describe("history edit isolation and stale care plan imports", () => {
     const mutate = vi.fn(fn => { current = fn(current); });
     const { rerender } = render(<PatientHistory history={current} onMutateHistory={mutate} />);
     fireEvent.click(screen.getByRole("button", { name: "editEntry" }));
-    fireEvent.change(screen.getByPlaceholderText("Title"), { target: { value: "Updated title" } });
+    fireEvent.change(screen.getByRole("textbox", { name: "labelTitle" }), { target: { value: "Updated title" } });
     current = [{ ...entry, summary: "Newer clinical text", extraMetadata: "new" }];
     rerender(<PatientHistory history={current} onMutateHistory={mutate} />);
     fireEvent.click(screen.getByRole("button", { name: "save" }));

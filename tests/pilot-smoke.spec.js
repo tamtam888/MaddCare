@@ -904,7 +904,7 @@ for (const language of ["en", "he"]) {
     await expect(history.locator(".history-item")).toHaveCount(1);
     await expect(history.getByText("Fixture plan")).toBeVisible();
     const row = history.locator(".history-item");
-    for (const control of await row.locator(".history-select-circle, .history-icon-btn").all()) {
+    for (const control of await row.locator(".history-selection-target, .history-icon-btn").all()) {
       const box = await control.boundingBox();
       expect(box.height).toBeGreaterThanOrEqual(44);
       expect(box.width).toBeGreaterThanOrEqual(44);

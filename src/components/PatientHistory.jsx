@@ -401,14 +401,16 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
             >
               <div className="history-item-top">
                 <div className="history-meta-row">
-                  <input
-                    type="checkbox"
-                    checked={validId && checked}
-                    disabled={!validId}
-                    onChange={() => { if (validId) toggleSelected(entry.id); }}
-                    aria-label={t('selectVisit')}
-                    className="history-select-circle"
-                  />
+                  <label className="history-selection-target">
+                    <input
+                      type="checkbox"
+                      checked={validId && checked}
+                      disabled={!validId}
+                      onChange={() => { if (validId) toggleSelected(entry.id); }}
+                      aria-label={t('selectVisit')}
+                      className="history-select-circle"
+                    />
+                  </label>
 
                   <span className={getTypeClass(entry?.type)}>{({
                       transcription: t('historyTypeTranscription'),

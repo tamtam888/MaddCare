@@ -400,10 +400,21 @@
   .history-filter-select, .history-edit-input, .history-edit-textarea { font-size: 16px; }
   .history-item { padding: .65rem; }
   .history-item-top, .history-meta-row { flex-wrap: wrap; }
-  .history-select-circle {
-    width: 44px; height: 44px; margin: 0;
-    appearance: auto; accent-color: #5145a6;
+  .history-selection-target {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    height: 44px;
+    flex-shrink: 0;
+    cursor: pointer;
   }
+  .history-select-circle {
+    width: 22px; height: 22px; margin: 0;
+    appearance: auto; accent-color: #5145a6;
+    background: initial; box-shadow: none;
+  }
+  .history-select-circle:checked { background: initial; box-shadow: none; }
   .history-icon-btn { width: 44px; height: 44px; }
   .history-item-actions { flex-wrap: wrap; }
 }
