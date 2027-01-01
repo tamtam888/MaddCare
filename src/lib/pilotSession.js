@@ -1,9 +1,13 @@
 import { supabase, isSupabaseConfigured } from "./supabase";
+import { permitsSyntheticAuth } from "./syntheticAuthPolicy.js";
 
 // Synthetic fixtures are available only in a dedicated build mode without
 // configured clinical services. The ordinary production build fails closed.
-export const syntheticAuth = import.meta.env.MODE === "test" ||
-  (import.meta.env.MODE === "synthetic-test" && !isSupabaseConfigured);
+export const syntheticAuth = permitsSyntheticAuth({
+  mode: import.meta.env.MODE,
+  isSupabaseConfigured,
+  hostname: typeof window === "undefined" ? "" : window.location.hostname,
+});
 const SIGNED_OUT_KEY = "mc_pilot_signed_out";
 const DISPLAY_KEYS = ["mc_logged_in", "mc_role", "mc_therapistId", "mc_therapistName",
   "mc_display_name", "mc_user_full_name", "mc_user_name", "mc_full_name", "mc_adminTherapistFilter"];
