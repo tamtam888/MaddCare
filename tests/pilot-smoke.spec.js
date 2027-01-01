@@ -1003,3 +1003,45 @@ for (const language of ["en", "he"]) {
     await expect(row).toHaveCount(1);
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`care plan exercise editor fits a narrow phone (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 640 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-exercise", firstName: "Synthetic", lastName: "Exercise", therapistId: "synthetic-owner", history: [], reports: [], carePlans: [],
+          carePlanDraft: { id: "synthetic-plan", title: "Synthetic plan", goals: [], exercises: [
+            { id: "synthetic-ex", name: "SyntheticExercise".repeat(8), frequency: "3x/week", instructions: "FixtureInstruction".repeat(10), durationMin: 2.5 }
+          ] } },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients/synthetic-exercise");
+    await page.locator(".pd-section-shortcuts").getByRole("button", { name: language === "he" ? "תוכנית טיפול" : "Care plan", exact: true }).click();
+    const row = page.locator(".careplan-exercise-item");
+    await expect(row.getByText(language === "he" ? "משך: 2.5 דקות" : "Duration: 2.5 min")).toBeVisible();
+    for (const control of await row.locator("button").all()) {
+      const box = await control.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(321);
+    }
+    await row.getByRole("button", { name: language === "he" ? "ערוך" : "Edit" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.locator("input").first()).toHaveCSS("font-size", "16px");
+    const bounds = await dialog.locator(".careplan-modal").boundingBox();
+    expect(bounds.height).toBeLessThanOrEqual(608);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(321);
+    await dialog.locator("textarea").fill("Synthetic revised instructions");
+    await dialog.getByRole("button", { name: language === "he" ? "שמור שינויים" : "Save changes" }).click();
+    await expect(row.getByText("Synthetic revised instructions")).toBeVisible();
+    page.once("dialog", d => d.dismiss());
+    await row.getByRole("button", { name: language === "he" ? "מחק" : "Delete" }).click();
+    await expect(row).toHaveCount(1);
+  });
+}

@@ -141,3 +141,7 @@ Local targeted verification: 17 existing/new component tests, lint and isolated 
 
 ### Mobile care plan goals
 Localized displayed goal statuses (stored values unchanged), a scrollable narrow-screen editor, larger touch targets, localized inline validation and explicit deletion confirmation. Legacy goals with missing or duplicate IDs remain readable but cannot be edited or deleted ambiguously. Existing draft persistence, clinical status values, FHIR export and history save unchanged. Synthetic HE/EN component and narrow-screen browser regression cases added; physical-device acceptance remains required.
+
+
+### Mobile care plan exercises
+Readable instructions and scrolling editor, 44px touch controls, localized feedback and explicit minutes labels. Invalid numeric input and reversed date ranges cannot silently save; cancellation of deletion preserves exercises, and ambiguous IDs remain read-only. An open editor detects a changed exercise before saving; untouched date values are preserved exactly. This is a client-side stale-editor guard, not a cross-device synchronization guarantee. Existing save, schema and clinical fields unchanged. Six synthetic HE/EN component cases and two 320px browser cases added.
