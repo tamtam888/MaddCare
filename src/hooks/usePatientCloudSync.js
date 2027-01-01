@@ -55,7 +55,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
           }
           return next;
         });
-      } catch (error) {
+      } catch {
         for (const p of batch) {
           const id = trimId(p.idNumber);
           if (!cloudQueueRef.current.has(id)) {
@@ -69,7 +69,7 @@ export function usePatientCloudSync(setCloudSyncStatus, onAcknowledged, reconcil
           paused.current = true;
           onReconciliationNeeded?.();
         }
-        console.error("[patients] cloud sync failed", error);
+        console.error("[patients] cloud sync failed");
         setCloudSyncStatus(prev => {
           const next = { ...prev };
           for (const p of batch) {

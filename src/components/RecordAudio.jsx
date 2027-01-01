@@ -34,7 +34,7 @@ function pickMimeType() {
 }
 
 /**
- * Returns the AI server base URL, with full console diagnostics.
+ * Returns the configured AI server URL without logging configuration values.
  *
  * IMPORTANT — Vite bakes VITE_* vars into the bundle at build time.
  * If VITE_AI_SERVER_URL was not set in Vercel before the build ran,
@@ -44,26 +44,8 @@ function pickMimeType() {
  */
 function getAiServerUrl() {
   const envUrl = import.meta.env.VITE_AI_SERVER_URL;
-
-  // Log everything needed to diagnose deployment issues
-  console.log("[AI] VITE_AI_SERVER_URL:", envUrl ?? "(not set — was it present at Vercel build time?)");
-  console.log("[AI] Build mode — PROD:", import.meta.env.PROD, "| DEV:", import.meta.env.DEV);
-
-  if (envUrl && String(envUrl).trim()) {
-    const url = String(envUrl).trim().replace(/\/$/, "");
-    console.log("[AI] Using AI server:", url);
-    return url;
-  }
-
-  if (import.meta.env.DEV) {
-    console.log("[AI] Dev mode — falling back to http://localhost:3001");
-    return "http://localhost:3001";
-  }
-
-  console.warn(
-    "[AI] VITE_AI_SERVER_URL is not set in this build.",
-    "Set it in Vercel environment variables and redeploy to enable AI features."
-  );
+  if (envUrl && String(envUrl).trim()) return String(envUrl).trim().replace(/\/$/, "");
+  if (import.meta.env.DEV) return "http://localhost:3001";
   return null;
 }
 
@@ -92,12 +74,11 @@ async function improveTranscriptionViaServer(text, { signal, patientAccessId } =
 
   const endpoint = `${baseUrl}/api/ai/improve-visit`;
   const accountEpoch = currentPilotIdentityEpoch();
-  console.log("[AI] POST →", endpoint);
 
   // 15-second hard timeout so the UI never hangs
   const timeoutController = new AbortController();
   const timeoutId = setTimeout(() => {
-    console.warn("[AI] Request timed out after 15s —", endpoint);
+    console.warn("[AI] Request timed out");
     timeoutController.abort();
   }, 15_000);
 
@@ -115,8 +96,6 @@ async function improveTranscriptionViaServer(text, { signal, patientAccessId } =
       patientAccessId,
       signal: timeoutController.signal,
     });
-
-    console.log("[AI] Response status:", res.status, res.statusText);
 
     if (!res.ok) {
       throw new Error(`AI server error (${res.status})`);
@@ -505,16 +484,13 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
 
         // VITE_AI_SERVER_URL was not baked into this build
         if (err.code === "AI_UNAVAILABLE") {
-          console.warn(
-            "[AI] AI_UNAVAILABLE — VITE_AI_SERVER_URL was not set when this build was compiled.",
-            "Add the variable in Vercel and redeploy to fix this."
-          );
+          console.warn("[AI] Service not configured");
           kind = "local";
           improvedText = improveTranscriptionLocal(source);
           setStatusMessage(t("recordAiLocalFallback"));
         } else {
           // Server URL was found but the request failed (CORS, 5xx, network error, etc.)
-          console.error("[AI] Request failed:", err.name, "|", err.message);
+          console.error("[AI] Request failed");
           kind = "local";
           improvedText = improveTranscriptionLocal(source);
           setStatusMessage(t("recordAiLocalFallback"));
@@ -522,8 +498,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
       }
 
       if (!controller.signal.aborted) setReviewDraft({ source, text: improvedText, kind, approved: false });
-    } catch (error) {
-      console.error("[AI] Unexpected error in handleImprove:", error);
+    } catch {
+      console.error("[AI] Unexpected improvement failure");
       setStatusMessage(t("recordAiFailed"));
     } finally {
       setIsImproving(false);

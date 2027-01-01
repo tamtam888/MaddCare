@@ -134,13 +134,14 @@ describe("cloud queue and service integration (mocked transport)", () => {
   });
 
   it("retains a failed batch and retries it on reconnection", async () => {
-    const expectedError = new Error("Synthetic network failure");
+    const expectedError = new Error("Synthetic sensitive marker in network failure");
     const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
     upsert.mockResolvedValueOnce({ error: expectedError });
     const { result } = renderHook(useSyncHarness);
     act(() => { result.current.enqueueCloudUpsert(syntheticPatient); });
     await flush();
-    expect(errorLog).toHaveBeenCalledWith("[patients] cloud sync failed", expectedError);
+    expect(errorLog).toHaveBeenCalledWith("[patients] cloud sync failed");
+    expect(errorLog.mock.calls.flat().some(value => value === expectedError || String(value).includes("Synthetic sensitive marker"))).toBe(false);
     expect(result.current.status[syntheticPatient.idNumber]).toBe("error");
     expect(result.current.cloudQueueRef.current.size).toBe(1);
     act(() => { window.dispatchEvent(new Event("online")); });

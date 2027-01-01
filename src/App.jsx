@@ -198,8 +198,8 @@ function ClinicalApp() {
         } catch {
           if (!cancelled) setMedplumProfile({ ok: true });
         }
-      } catch (error) {
-        if (import.meta.env.DEV) console.error("Medplum auth init failed:", error);
+      } catch {
+        if (import.meta.env.DEV) console.error("Medplum auth init failed");
         if (!cancelled) setMedplumProfile(null);
       } finally {
         if (!cancelled) setAuthReady(true);
@@ -230,8 +230,8 @@ function ClinicalApp() {
       } else {
         await medplum.signInWithRedirect();
       }
-    } catch (error) {
-      if (import.meta.env.DEV) console.error("Connect/disconnect failed:", error);
+    } catch {
+      if (import.meta.env.DEV) console.error("Connect/disconnect failed");
       alert("Failed to connect to Medplum. Please try again.");
     }
   };

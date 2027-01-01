@@ -97,9 +97,9 @@ export function usePatients() {
         const day = await saveDailyCheckpoint(journalKey, committed);
         backupDayRef.current = day;
         if (activeRef.current) setDailyBackupStatus("ready");
-      } catch (error) {
+      } catch {
         backupDayRef.current = null;
-        console.error("[patients] daily backup failed", error);
+        console.error("[patients] daily backup failed");
         if (activeRef.current) setDailyBackupStatus("error");
       }
     }).catch(() => {
@@ -162,8 +162,8 @@ export function usePatients() {
         refreshDailyBackup(backupSnapshot(safe, journal.entries));
         if (activeRef.current) setLocalStorageStatus("ready");
         return true;
-      } catch (error) {
-        console.error("[patients] local persistence failed", error);
+      } catch {
+        console.error("[patients] local persistence failed");
         if (activeRef.current) setLocalStorageStatus("error");
         return false;
       }
@@ -281,8 +281,8 @@ export function usePatients() {
           }
         }
         journalReady.current = true;
-      } catch (error) {
-        console.error("[patients] pending changes could not be loaded; cloud merge blocked", error);
+      } catch {
+        console.error("[patients] pending changes could not be loaded; cloud merge blocked");
       }
       let local;
       try {
@@ -301,8 +301,8 @@ export function usePatients() {
           throw new Error("Invalid patient cache");
         }
         if (!cancelled) localCacheReady.current = true;
-      } catch (error) {
-        console.error("[patients] patient cache could not be read", error);
+      } catch {
+        console.error("[patients] patient cache could not be read");
         local = loadPatientsFromLocalStorage(backupScope);
       }
       if (cancelled || patientJournalKey(getCurrentIdentity()) !== journalKey) return;
@@ -434,8 +434,8 @@ export function usePatients() {
           reconciliationRequested.current = false;
           resumeCloudSync();
         }
-      } catch (error) {
-        console.error("[patients] cloud load failed:", error);
+      } catch {
+        console.error("[patients] cloud load failed");
       } finally {
         loadingCloud = false;
         // A fresh online event may have arrived while the previous generation
@@ -584,8 +584,8 @@ export function usePatients() {
             attachment.data,
             item?.date || new Date().toISOString()
           );
-        } catch (e) {
-          console.error("[syncOnePatientToMedplum] Media upload failed:", e);
+        } catch {
+          console.error("[syncOnePatientToMedplum] Media upload failed");
         }
       }
     }
@@ -706,7 +706,7 @@ export function usePatients() {
 
     if (hasMedplumSession()) {
       try { await syncPatientOnce(newPatient); }
-      catch (error) { console.error("[patients] initial Medplum sync failed", error); }
+      catch { console.error("[patients] initial Medplum sync failed"); }
     }
   };
 
@@ -884,8 +884,8 @@ export function usePatients() {
         setSelectedPatientIdNumber(current => trimId(current) === id ? null : current);
         setEditingPatient(current => current && trimId(current.idNumber) === id ? null : current);
       });
-    } catch (error) {
-      console.error("[patients] cloud deletion failed:", error);
+    } catch {
+      console.error("[patients] cloud deletion failed");
       setCloudSyncStatus(prev => ({ ...prev, [id]: "error" }));
       if (!cloudDeleted) alert("The patient was not deleted from the cloud. The local record was retained.");
     } finally {
@@ -1027,9 +1027,9 @@ export function usePatients() {
           return mergePatients(prev, importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
         }, importedPatients.map(p => p.idNumber));
         if (saved) alert("Patients imported successfully!");
-      } catch (error) {
-        console.error("[handleImportPatients] Failed:", error);
-        alert("Import failed. Check console for details.");
+      } catch {
+        console.error("[handleImportPatients] Failed");
+        alert("Import failed. Please check the file and try again.");
       }
     };
 
@@ -1123,12 +1123,12 @@ export function usePatients() {
           const mediaKey = `${trimmedId}:media:${newHistoryItemRef.id}`;
           try {
             await upsertPlayableMedia(subjectRef, mediaKey, attachment.contentType || "audio/webm", attachment.data, now);
-          } catch (e) {
-            console.error("[handleSaveTranscription] Media upload failed:", e);
+          } catch {
+            console.error("[handleSaveTranscription] Media upload failed");
           }
         }
-      } catch (error) {
-        console.error("[handleSaveTranscription] Medplum sync failed:", error);
+      } catch {
+        console.error("[handleSaveTranscription] Medplum sync failed");
       }
     })();
     return true;
@@ -1302,8 +1302,8 @@ export function usePatients() {
       carePlan.identifier = [{ system: APP_IDENTIFIER_SYSTEM, value: dedupeKey }];
 
       await createIfMissing("CarePlan", APP_IDENTIFIER_SYSTEM, dedupeKey, carePlan);
-    } catch (error) {
-      console.error("[handleSaveCarePlanEntry] Medplum sync failed:", error);
+    } catch {
+      console.error("[handleSaveCarePlanEntry] Medplum sync failed");
     }
   };
 
@@ -1319,9 +1319,9 @@ export function usePatients() {
     try {
       const result = await syncPatientOnce(patient);
       if (result === "ok") alert("Patient synced to Medplum.");
-    } catch (error) {
-      console.error("[handleSyncPatientToMedplum] Failed:", error);
-      alert("Failed to sync patient to Medplum. Check console.");
+    } catch {
+      console.error("[handleSyncPatientToMedplum] Failed");
+      alert("Failed to sync patient to Medplum. Please try again.");
     }
   };
 
@@ -1343,7 +1343,6 @@ export function usePatients() {
     let successCount = 0;
     let errorCount = 0;
     let skippedCount = 0;
-    const errors = [];
 
     for (const target of requested) {
       const current = findPatientById(target.idNumber);
@@ -1356,17 +1355,16 @@ export function usePatients() {
         const result = await syncPatientOnce(current);
         if (result === "ok") successCount++;
         else skippedCount++;
-      } catch (error) {
+      } catch {
         errorCount++;
-        errors.push(error?.message || "Unknown error");
       }
     }
 
     const skippedSummary = skippedCount ? ` Skipped: ${skippedCount}.` : "";
 
     if (errorCount > 0) {
-      console.error("[handleSyncAllToMedplum] Errors:", errors);
-      alert(`Full sync finished. Success: ${successCount}. Failed: ${errorCount}.${skippedSummary} See console.`);
+      console.error("[handleSyncAllToMedplum] Errors");
+      alert(`Full sync finished. Success: ${successCount}. Failed: ${errorCount}.${skippedSummary}`);
       return;
     }
 

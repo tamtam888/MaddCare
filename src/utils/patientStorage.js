@@ -22,10 +22,10 @@ function safeParseArray(raw, label) {
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed)) return parsed;
-    if (isDev) console.warn(`[patientStorage] ${label} is not an array, ignoring`, parsed);
+    if (isDev) console.warn(`[patientStorage] ${label} is not an array, ignoring`);
     return null;
-  } catch (e) {
-    if (isDev) console.warn(`[patientStorage] Failed to parse ${label}, ignoring`, e);
+  } catch {
+    if (isDev) console.warn(`[patientStorage] Failed to parse ${label}, ignoring`);
     return null;
   }
 }
@@ -128,8 +128,8 @@ export function loadPatientsFromStorage() {
     }
 
     return [];
-  } catch (error) {
-    console.error("[patientStorage] Failed to load patients", error);
+  } catch {
+    console.error("[patientStorage] Failed to load patients");
     return [];
   }
 }
@@ -138,11 +138,11 @@ export function savePatientsToStorage(patients) {
   try {
     if (typeof window === "undefined") return;
     if (!Array.isArray(patients)) {
-      if (isDev) console.warn("[patientStorage] Refusing to save non-array patients value:", patients);
+      if (isDev) console.warn("[patientStorage] Refusing to save non-array patients value");
       return;
     }
     writeAll(patients);
-  } catch (error) {
-    console.error("[patientStorage] Failed to save patients", error);
+  } catch {
+    console.error("[patientStorage] Failed to save patients");
   }
 }

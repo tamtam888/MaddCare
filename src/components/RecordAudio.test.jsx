@@ -341,3 +341,20 @@ it("aborts background browser dictation and requires fresh confirmation when ret
   expect(instances[1].abort).toHaveBeenCalledTimes(1);
   expect(source.value).toBe("Synthetic note already typed");
 });
+
+it("does not log rejected AI error details or endpoint configuration and keeps local fallback", async () => {
+  const marker = "SYNTHETIC_PRIVATE_DIAGNOSTIC";
+  vi.stubEnv("VITE_AI_SERVER_URL", "https://example.invalid/" + marker);
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error(marker)));
+  const spies = ["log", "warn", "error"].map(level => vi.spyOn(console, level).mockImplementation(() => {}));
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic-log" }} onSaveTranscription={vi.fn()} />);
+  const source = screen.getByLabelText("visitSourceText");
+  fireEvent.change(source, { target: { value: "Synthetic source note" } });
+  fireEvent.click(screen.getByRole("button", { name: "visitImproveAi" }));
+  fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
+  const draft = await screen.findByLabelText("visitAiDraft");
+  expect(draft.value).toBe("Synthetic source note.");
+  expect(source.value).toBe("Synthetic source note");
+  expect(spies[2]).toHaveBeenCalledWith("[AI] Request failed");
+  expect(spies.flatMap(spy => spy.mock.calls.flat()).some(value => String(value).includes(marker))).toBe(false);
+});
