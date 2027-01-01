@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import express from "express";
 import { requireAiAuthorization } from "./aiAuthorization.js";
-import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
+import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval } from "./aiHttpSafety.js";
 
 const syntheticPayload = {
   model: "gpt-4o-mini",
@@ -108,4 +108,43 @@ test("only a complete non-refused assistant text response can become a clinical 
     fetchImpl: async () => ({ ok: true, json: async () => ({ choices: [valid] }) }),
   });
   assert.equal(output, "Synthetic complete note");
+});
+
+test("unapproved provider configuration rejects requests before clinical body parsing", async () => {
+  for (const approval of [undefined, "", "true", "APPROVED", "approved ", "denied"]) {
+    const app = express();
+    let parsed = 0;
+    let providerCalls = 0;
+    app.use("/api/ai", requireAiProviderApproval(approval));
+    app.use((_req, _res, next) => { parsed++; next(); });
+    app.use(express.json());
+    app.post("/api/ai/improve-visit", (_req, res) => { providerCalls++; res.json({ ok: true }); });
+    app.post("/api/ai/treatment-report", (_req, res) => { providerCalls++; res.json({ ok: true }); });
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    try {
+      for (const path of ["improve-visit", "treatment-report"]) {
+        const response = await fetch(`http://127.0.0.1:${server.address().port}/api/ai/${path}`, {
+          method: "POST", headers: { "Content-Type": "application/json", Connection: "close", "X-AI-Approval": "approved" },
+          body: '{"text":"SYNTHETIC_PRIVATE_MARKER" broken}',
+        });
+        assert.equal(response.status, 503);
+        assert.equal(response.headers.get("cache-control"), "no-store");
+        assert.deepEqual(await response.json(), { error: "AI_SERVICE_UNAVAILABLE" });
+      }
+      assert.equal(parsed, 0);
+      assert.equal(providerCalls, 0);
+    } finally {
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  }
+});
+
+test("explicit operator approval preserves the existing authorized request flow", () => {
+  let passed = 0;
+  requireAiProviderApproval("approved")({}, {
+    setHeader: () => assert.fail("Approved request unexpectedly denied"),
+    status: () => assert.fail("Approved request unexpectedly denied"),
+  }, () => { passed++; });
+  assert.equal(passed, 1);
 });

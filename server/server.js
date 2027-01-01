@@ -5,7 +5,7 @@ import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
 import { prepareReportInput } from "./reportInput.js";
 import { createAiAuthorization, requireAiAuthorization, runRecheckedAi, sendAiAuthorizationFailure } from "./aiAuthorization.js";
-import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
+import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval } from "./aiHttpSafety.js";
 import { createAiRateLimiter } from "./aiRateLimit.js";
 import { createAiOriginPolicy, requireAiOrigin } from "./aiOriginPolicy.js";
 
@@ -32,7 +32,8 @@ const authorizeAi = createAiAuthorization({
   requirePatientScope: true,
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
-app.use("/api/ai", requireAiOrigin(originPolicy), requireAiAuthorization(authorizeAi, createAiRateLimiter()));
+app.use("/api/ai", requireAiOrigin(originPolicy), requireAiAuthorization(authorizeAi, createAiRateLimiter()),
+  requireAiProviderApproval(process.env.AI_PROVIDER_PROCESSING_APPROVAL));
 app.use(express.json({ limit: AI_JSON_LIMIT }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────

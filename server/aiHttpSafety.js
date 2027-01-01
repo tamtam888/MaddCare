@@ -81,3 +81,17 @@ export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImp
     clearTimeout(timer);
   }
 }
+
+/**
+ * Explicit operator commissioning gate, not evidence of provider compliance.
+ * Missing configuration is deliberately fail-closed before clinical JSON
+ * parsing, including in development. No caller header or body can enable it.
+ */
+export function requireAiProviderApproval(approval) {
+  const enabled = approval === "approved";
+  return (_req, res, next) => {
+    if (enabled) return next();
+    res.setHeader("Cache-Control", "no-store");
+    return res.status(503).json({ error: "AI_SERVICE_UNAVAILABLE" });
+  };
+}
