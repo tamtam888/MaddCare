@@ -137,3 +137,7 @@ The previous CI reported one failed existing concurrency regression because its 
 ## Mobile visit documentation refinement
 The treatment patient selector labels search, renders full names and IDs without truncation on narrow screens, keeps the start action reachable and prevents an unidentified entry from opening. In the existing recording editor, audio playback now sits near recording controls, status is adjacent to save controls, and recording/save actions have full-width primary targets on narrow phones. The current draft clear action asks for confirmation before deleting local recording or text. Existing permissions, review, checkpoint and save callbacks are unchanged. Synthetic component and 320px HE/EN browser regressions cover these changes; actual device capture still requires approval and testing.
 Local targeted verification: 17 existing/new component tests, lint and isolated Chromium 320px HE/EN fixture checks passed, with all external requests denied. The full-app smoke cases remain CI acceptance evidence.
+
+
+### Mobile care plan goals
+Localized displayed goal statuses (stored values unchanged), a scrollable narrow-screen editor, larger touch targets, localized inline validation and explicit deletion confirmation. Legacy goals with missing or duplicate IDs remain readable but cannot be edited or deleted ambiguously. Existing draft persistence, clinical status values, FHIR export and history save unchanged. Synthetic HE/EN component and narrow-screen browser regression cases added; physical-device acceptance remains required.
