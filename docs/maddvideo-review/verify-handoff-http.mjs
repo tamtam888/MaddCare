@@ -181,3 +181,64 @@ test("issuer rejects wrong destination and patient data in the link", async () =
     }), /HANDOFF_RETRY_REQUIRED/);
   }
 });
+
+
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+test("discard during session resolution prevents any handoff request", async () => {
+  const f = fixture(), url = await issueVideoHandoff(context, f.options("issue"));
+  const r = receiver(url, []), base = f.options("redeem"), session = deferred();
+  let calls = 0;
+  const pending = r.redeem({
+    ...base, getSession: () => session.promise,
+    fetchImpl: async () => { calls++; throw new Error("Unexpected request"); },
+  });
+  const rejected = assert.rejects(pending, /HANDOFF_RETRY_REQUIRED/);
+  r.discard();
+  session.resolve(await base.getSession());
+  await rejected;
+  assert.equal(calls, 0);
+  await assert.rejects(r.redeem(base), /HANDOFF_RETRY_REQUIRED/);
+});
+
+test("discard interrupts transport and blocks late response despite an abort-ignoring adapter", async () => {
+  const f = fixture(), url = await issueVideoHandoff(context, f.options("issue"));
+  const r = receiver(url, []), started = deferred(), response = deferred();
+  const pending = r.redeem({
+    ...f.options("redeem"),
+    fetchImpl: async (_url, init) => { started.resolve(init.signal); return response.promise; },
+  });
+  const rejected = assert.rejects(pending, /HANDOFF_RETRY_REQUIRED/);
+  const signal = await started.promise;
+  // A duplicate attempt must never take ownership of the first controller.
+  await assert.rejects(r.redeem(f.options("redeem")), /HANDOFF_RETRY_REQUIRED/);
+  assert.equal(signal.aborted, false);
+  r.discard();
+  assert.equal(signal.aborted, true);
+  let parsed = false;
+  response.resolve({ ok: true, json: async () => { parsed = true; return context; } });
+  await rejected;
+  assert.equal(parsed, false);
+});
+
+test("caller abort and discard during response parsing prevent delivery of patient context", async () => {
+  for (const action of ["caller", "discard"]) {
+    const f = fixture(), url = await issueVideoHandoff(context, f.options("issue"));
+    const r = receiver(url, []), caller = new AbortController(), parsing = deferred(), body = deferred();
+    const pending = r.redeem({
+      ...f.options("redeem"), signal: caller.signal,
+      fetchImpl: async (_url, init) => ({ ok: true, json: async () => { parsing.resolve(init.signal); return body.promise; } }),
+    });
+    const rejected = assert.rejects(pending, /HANDOFF_RETRY_REQUIRED/);
+    const signal = await parsing.promise;
+    if (action === "caller") caller.abort(); else r.discard();
+    assert.equal(signal.aborted, true);
+    body.resolve(context);
+    await rejected;
+    await assert.rejects(r.redeem(f.options("redeem")), /HANDOFF_RETRY_REQUIRED/);
+  }
+});

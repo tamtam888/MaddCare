@@ -72,17 +72,34 @@ export function prepareVideoHandoffReceiver({ href, replace, mediaOrigin } = {})
         typeof replace !== "function") throw fail();
     let code = !url.search ? codeFragment.exec(url.hash)?.[1] : undefined;
     replace(url.pathname);
+    let activeController;
     return {
-      discard() { code = undefined; },
-      async redeem(options) {
+      discard() {
+        code = undefined;
+        activeController?.abort();
+      },
+      async redeem(options = {}) {
         const value = code;
         code = undefined;
+        // A second redemption must not replace or cancel the first attempt.
+        if (!value) throw fail();
+        const controller = new AbortController();
+        activeController = controller;
+        const callerSignal = options.signal;
+        const forwardAbort = () => controller.abort();
         try {
-          if (!value) throw fail();
-          const result = await post("redeem", { code: value }, options);
-          if (!validContext(result)) throw fail();
+          if (callerSignal?.aborted) forwardAbort();
+          else callerSignal?.addEventListener("abort", forwardAbort, { once: true });
+          const result = await post("redeem", { code: value }, { ...options, signal: controller.signal });
+          // Recheck at the caller boundary too, even if the transport ignores
+          // abort or a discard happened after post's last identity check.
+          if (controller.signal.aborted || !validContext(result)) throw fail();
           return { patientId: result.patientId, mode: result.mode, lang: result.lang };
         } catch { throw fail(); }
+        finally {
+          callerSignal?.removeEventListener("abort", forwardAbort);
+          if (activeController === controller) activeController = undefined;
+        }
       },
     };
   } catch { throw fail(); }
