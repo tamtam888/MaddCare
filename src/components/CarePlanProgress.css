@@ -1,0 +1,21 @@
+.care-progress {
+  border: 1px solid rgba(143, 110, 255, .22);
+  border-radius: 12px;
+  padding: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.care-progress h3 { margin: 0 0 8px; font-size: 1rem; }
+.care-progress-heading { font-weight: 600; margin-bottom: 6px; }
+.care-progress-muted { font-size: .88rem; color: #475467; margin: 6px 0; }
+.care-progress-statuses, .care-progress-plans, .care-progress-changes { list-style: none; margin: 6px 0; padding: 0; }
+.care-progress-statuses { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.care-progress-statuses li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; padding: 7px 9px; background: #f4f2fb; border-radius: 8px; }
+.care-progress-statuses li[data-goal-status="achieved"] { background: #e6f4eb; }
+.care-progress-comparison { border-top: 1px solid #e5e7eb; margin-top: 10px; padding-top: 10px; }
+.care-progress-comparison p { margin: 4px 0; }
+.care-progress-changes li, .care-progress-plan-header { display: flex; flex-wrap: wrap; gap: 4px 12px; justify-content: space-between; }
+.care-progress-changes li { padding: 6px 0; }
+.care-progress-saved summary { min-height: 44px; display: list-item; box-sizing: border-box; padding: 11px 0; cursor: pointer; font-weight: 600; }
+.care-progress-plans > li { border-top: 1px solid #e5e7eb; padding: 10px 0; }
+@media (max-width: 420px) { .care-progress-statuses { grid-template-columns: minmax(0, 1fr); } }

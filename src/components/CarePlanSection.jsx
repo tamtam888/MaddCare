@@ -3,6 +3,7 @@ import "./CarePlanSection.css";
 import { useLanguage } from "../i18n/LanguageContext";
 import CarePlanGoals from "./CarePlanGoals";
 import CarePlanExercises from "./CarePlanExercises";
+import CarePlanProgress from "./CarePlanProgress";
 import { formatDateTimeDMY } from "../utils/dateFormat";
 import { toFhirCarePlanBundle, downloadJson as downloadFhirJson } from "../utils/fhirCarePlan";
 
@@ -326,6 +327,7 @@ export default function CarePlanSection({ patient, onUpdatePatient, onPatchPatie
         )}
       </div>
 
+      <CarePlanProgress draft={draft} savedPlans={patient?.carePlans} />
       {draft ? (
         <>
           <div className="careplan-summary">

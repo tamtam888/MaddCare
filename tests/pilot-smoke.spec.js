@@ -1110,3 +1110,34 @@ test("isolated multilingual print renderer retains long clinical text in a multi
   const pdf = await PDFDocument.load(bytes);
   expect(pdf.getPageCount()).toBeGreaterThan(1);
 });
+
+for (const language of ["en", "he"]) {
+  test(`recorded goal tracking fits a narrow phone and distinguishes saved status (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-progress", firstName: "Synthetic", lastName: "Progress", therapistId: "synthetic-owner", history: [], reports: [],
+          carePlanDraft: { id: "a", goals: [{ id: "g", title: "SyntheticGoal".repeat(8), status: "Achieved" }], exercises: [] },
+          carePlans: [{ id: "a", title: "Synthetic saved plan", date: "2026-12-01T12:00:00Z", draft: { goals: [{ id: "g", status: "In progress" }] } }]
+        }
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients/synthetic-progress");
+    await page.locator(".pd-section-shortcuts").getByRole("button", { name: language === "he" ? "תוכנית טיפול" : "Care plan", exact: true }).click();
+    const panel = page.locator(".care-progress");
+    await expect(panel).toBeVisible();
+    await expect(panel.getByText(language === "he" ? "בתהליך → הושג" : "In progress → Achieved", { exact: true })).toBeVisible();
+    const summary = panel.locator("summary");
+    const bounds = await summary.boundingBox();
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.x).toBeGreaterThanOrEqual(0);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(321);
+    await summary.click();
+    await expect(panel.getByText("Synthetic saved plan")).toBeVisible();
+  });
+}
