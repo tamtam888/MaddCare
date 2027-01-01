@@ -364,3 +364,46 @@
 [dir="rtl"] .patient-history-title {
   text-align: right;
 }
+
+/* History controls remain usable inside a narrow patient record. */
+.history-item-actions { margin-left: 0; margin-inline-start: auto; }
+.history-search-wrapper, .history-edit-row, .history-item, .history-meta-row {
+  min-width: 0;
+}
+.history-search-input:focus-visible,
+.history-filter-select:focus-visible,
+.history-select-circle:focus-visible,
+.history-icon-btn:focus-visible,
+.history-add-button:focus-visible,
+.history-pill-btn:focus-visible,
+.history-edit-input:focus-visible,
+.history-edit-textarea:focus-visible {
+  outline: 2px solid #5145a6;
+  outline-offset: 2px;
+}
+.history-item button:disabled, .patient-history-filters :disabled, .history-select-circle:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+.history-title-line, .history-summary { overflow-wrap: anywhere; }
+@media (max-width: 640px) {
+  .patient-history-card { padding: .65rem; margin-top: .25rem; }
+  .patient-history-filters, .patient-history-header { width: 100%; min-width: 0; }
+  .history-search-wrapper { width: 100%; box-sizing: border-box; }
+  .history-search-input { width: 100%; min-width: 0; font-size: 16px; }
+  .history-filter-select, .history-add-button, .history-search-wrapper,
+  .history-edit-input, .history-edit-textarea, .history-pill-btn {
+    min-height: 44px;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+  .history-filter-select, .history-edit-input, .history-edit-textarea { font-size: 16px; }
+  .history-item { padding: .65rem; }
+  .history-item-top, .history-meta-row { flex-wrap: wrap; }
+  .history-select-circle {
+    width: 44px; height: 44px; margin: 0;
+    appearance: auto; accent-color: #5145a6;
+  }
+  .history-icon-btn { width: 44px; height: 44px; }
+  .history-item-actions { flex-wrap: wrap; }
+}

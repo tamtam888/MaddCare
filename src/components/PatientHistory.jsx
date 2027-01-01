@@ -32,6 +32,15 @@ function normalizeType(type) {
   return t.toLowerCase();
 }
 
+function filterTypeKey(type) {
+  const key = normalizeType(type);
+  return key === "care plan" ? "careplan" : key;
+}
+
+function hasEntryId(entry) {
+  return Boolean(String(entry?.id || "").trim());
+}
+
 function formatType(type) {
   const t = normalizeType(type);
   if (t === "transcription") return "Transcription";
@@ -212,7 +221,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
     let entries = allEntries;
 
     if (filterType !== "all") {
-      entries = entries.filter((entry) => normalizeType(entry?.type) === normalizeType(filterType));
+      entries = entries.filter((entry) => filterTypeKey(entry?.type) === filterTypeKey(filterType));
     }
 
     const term = searchText.trim().toLowerCase();
@@ -237,6 +246,10 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
   };
 
   const handleAdd = () => {
+    if (editingId !== null) return;
+    // A newly added note must be reachable even when a search/type filter is active.
+    setFilterType("all");
+    setSearchText("");
     const entry = createEntry();
     emitChange(current => [entry, ...current]);
     setEditingId(entry.id);
@@ -245,7 +258,10 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
     setOriginalDraft(initial);
   };
 
-  const handleDelete = (id) => {
+  const handleDelete = (entry) => {
+    if (!hasEntryId(entry) || editingId !== null) return;
+    const id = entry.id;
+    if (!window.confirm(`${t('historyDeleteConfirm')}\n${entry.title || t('noTitle')} · ${formatDateDMY(entry.date)}`)) return;
     emitChange(current => current.filter(e => e?.id !== id));
     if (editingId === id) {
       setEditingId(null);
@@ -255,6 +271,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
   };
 
   const handleEdit = (entry) => {
+    if (!hasEntryId(entry) || editingId !== null) return;
     setEditingId(entry.id);
     const initial = { ...entry, dateInput: toISODateInput(entry.date) };
     setDraft(initial);
@@ -313,10 +330,11 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
   return (
     <div className="patient-history-card">
       <div className="patient-history-header">
-        <h3 className="patient-history-title">Patient history</h3>
+        <h3 className="patient-history-title">{t('patientHistoryTitle')}</h3>
 
         <div className="patient-history-filters">
-          <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="history-filter-select">
+          <select value={filterType} onChange={(e) => setFilterType(e.target.value)}
+            aria-label={t('historyType')} disabled={editingId !== null} className="history-filter-select">
             <option value="all">{t('historyAllTypes')}</option>
             <option value="transcription">{t('historyTranscriptions')}</option>
             <option value="session">{t('historySessions')}</option>
@@ -326,17 +344,19 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
           </select>
 
           <div className="history-search-wrapper">
-            <span className="history-search-icon">⌕</span>
+            <span className="history-search-icon" aria-hidden="true">⌕</span>
             <input
               type="text"
               className="history-search-input"
+              aria-label={t('historySearchPlaceholder')}
+              disabled={editingId !== null}
               placeholder={t('historySearchPlaceholder')}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
             />
           </div>
 
-          <button type="button" className="history-add-button" onClick={handleAdd}>
+          <button type="button" className="history-add-button" disabled={editingId !== null} onClick={handleAdd}>
             {t('historyAddEntry')}
           </button>
         </div>
@@ -348,9 +368,18 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
         </div>
       )}
 
+      {allEntries.length > 0 && filteredEntries.length === 0 && (
+        <div className="empty-history">
+          <p role="status" className="history-empty-text">{t('historyNoMatches')}</p>
+          <button type="button" className="history-add-button"
+            onClick={() => { setFilterType("all"); setSearchText(""); }}>{t('historyClearFilters')}</button>
+        </div>
+      )}
+
       <ul className="history-list">
         {filteredEntries.map((entry) => {
-          const isEditing = editingId === entry?.id;
+          const validId = hasEntryId(entry);
+          const isEditing = validId && editingId === entry.id;
 
           const audioUrl = entry?.audioUrl || "";
           const audioData = entry?.audioData || "";
@@ -367,15 +396,16 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
 
           return (
             <li
-              key={entry?.id}
+              key={validId ? entry.id : entrySignature(entry)}
               className={`history-item ${normalizeType(entry?.type) === "transcription" ? "history-item-transcription" : ""}`}
             >
               <div className="history-item-top">
                 <div className="history-meta-row">
                   <input
                     type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleSelected(entry?.id)}
+                    checked={validId && checked}
+                    disabled={!validId}
+                    onChange={() => { if (validId) toggleSelected(entry.id); }}
                     aria-label={t('selectVisit')}
                     className="history-select-circle"
                   />
@@ -402,6 +432,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                         className="history-icon-btn"
                         aria-label={t('editEntry')}
                         title={t('edit')}
+                        disabled={!validId || editingId !== null}
                         onClick={() => handleEdit(entry)}
                       >
                         <IconPencil className="history-icon" />
@@ -412,7 +443,8 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                         className="history-icon-btn danger"
                         aria-label={t('deleteEntry')}
                         title={t('delete')}
-                        onClick={() => handleDelete(entry?.id)}
+                        disabled={!validId || editingId !== null}
+                        onClick={() => handleDelete(entry)}
                       >
                         <IconTrash className="history-icon" />
                       </button>
@@ -433,6 +465,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
               {!isEditing ? (
                 <>
                   <div className="history-title-line">{entry?.title || t('noTitle')}</div>
+                  {!validId && <p className="history-empty-text">{t('historyMissingId')}</p>}
 
                   {entry?.summary && (
                     <div
@@ -468,7 +501,8 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     <label className="history-edit-label">{t('historyType')}</label>
                     <select
                       className="history-edit-input"
-                      value={draft?.type || "note"}
+                      aria-label={t('historyType')}
+                      value={filterTypeKey(draft?.type || "note")}
                       onChange={(e) => handleDraftChange("type", e.target.value)}
                     >
                       <option value="transcription">{t('historyTypeTranscription')}</option>
@@ -484,19 +518,21 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     <input
                       className="history-edit-input"
                       type="date"
+                      aria-label={t('historyDate')}
                       value={draft?.dateInput || toISODateInput(new Date())}
                       onChange={(e) => handleDraftChange("dateInput", e.target.value)}
                     />
                   </div>
 
                   <div className="history-edit-row">
-                    <label className="history-edit-label">Title</label>
+                    <label className="history-edit-label">{t('labelTitle')}</label>
                     <input
                       className="history-edit-input"
                       value={draft?.title || ""}
                       onChange={(e) => handleDraftChange("title", e.target.value)}
                       onBlur={() => handleDraftBlurCapitalize("title")}
-                      placeholder="Title"
+                      aria-label={t('labelTitle')}
+                      placeholder={t('labelTitle')}
                     />
                   </div>
 
@@ -504,6 +540,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     <label className="history-edit-label">{t('historySummary')}</label>
                     <textarea
                       className="history-edit-textarea"
+                      aria-label={t('historySummary')}
                       value={draft?.summary || ""}
                       onChange={(e) => handleDraftChange("summary", e.target.value)}
                       onBlur={() => handleDraftBlurCapitalize("summary")}
@@ -516,6 +553,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     <label className="history-edit-label">{t('historyAudioUrl')}</label>
                     <input
                       className="history-edit-input"
+                      aria-label={t('historyAudioUrl')}
                       value={draft?.audioUrl || ""}
                       onChange={(e) => handleDraftChange("audioUrl", e.target.value)}
                       placeholder="https://..."
@@ -526,6 +564,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, onMu
                     <label className="history-edit-label">{t('historyAudioId')}</label>
                     <input
                       className="history-edit-input"
+                      aria-label={t('historyAudioId')}
                       value={draft?.audioId || ""}
                       onChange={(e) => handleDraftChange("audioId", e.target.value)}
                       placeholder="IndexedDB audio id"

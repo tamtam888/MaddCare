@@ -879,3 +879,44 @@ for (const language of ["en", "he"]) {
     for (const name of names) await expect(header(name)).toHaveAttribute("aria-expanded", "false");
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`history mobile filters and deletion confirmation (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-history", firstName: "Synthetic", lastName: "History",
+          therapistId: "synthetic-owner", history: [
+            { id: "synthetic-legacy", type: "care plan", title: "Fixture plan", date: "2026-12-01" },
+            { id: "synthetic-note", type: "note", title: "Fixture note", date: "2026-12-02" }
+          ], reports: [], carePlans: [] },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/patients/synthetic-history");
+    await page.locator(".pd-section-shortcuts").getByRole("button", { name: language === "he" ? "היסטוריה" : "History", exact: true }).click();
+    const history = page.locator(".patient-history-card");
+    await history.locator(".history-filter-select").selectOption("careplan");
+    await expect(history.locator(".history-item")).toHaveCount(1);
+    await expect(history.getByText("Fixture plan")).toBeVisible();
+    const row = history.locator(".history-item");
+    for (const control of await row.locator(".history-select-circle, .history-icon-btn").all()) {
+      const box = await control.boundingBox();
+      expect(box.height).toBeGreaterThanOrEqual(44);
+      expect(box.width).toBeGreaterThanOrEqual(44);
+      expect(box.x).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(321);
+    }
+    page.once("dialog", async dialog => { expect(dialog.message()).toContain("Fixture plan"); await dialog.dismiss(); });
+    await row.locator(".history-icon-btn.danger").click();
+    await expect(history.getByText("Fixture plan")).toBeVisible();
+    await history.locator(".history-search-input").fill("not-a-fixture");
+    await expect(history.getByRole("status")).toBeVisible();
+    await history.getByRole("button", { name: language === "he" ? "נקה סינון" : "Clear filters" }).click();
+    await expect(history.locator(".history-item")).toHaveCount(2);
+  });
+}
