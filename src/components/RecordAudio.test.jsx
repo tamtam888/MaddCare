@@ -352,8 +352,10 @@ it("does not log rejected AI error details or endpoint configuration and keeps l
   fireEvent.change(source, { target: { value: "Synthetic source note" } });
   fireEvent.click(screen.getByRole("button", { name: "visitImproveAi" }));
   fireEvent.click(screen.getByRole("button", { name: "aiSendReviewed" }));
-  const draft = await screen.findByLabelText("visitAiDraft");
+  const draft = await screen.findByLabelText("visitLocalDraft");
   expect(draft.value).toBe("Synthetic source note.");
+  expect(screen.queryByLabelText("visitAiDraft")).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("recordAiLocalFallback");
   expect(source.value).toBe("Synthetic source note");
   expect(spies[2]).toHaveBeenCalledWith("[AI] Request failed");
   expect(spies.flatMap(spy => spy.mock.calls.flat()).some(value => String(value).includes(marker))).toBe(false);
