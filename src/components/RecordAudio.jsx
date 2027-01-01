@@ -200,14 +200,29 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
 
 
 
+  const notifyDictationStopped = useEffectEvent(() => setStatusMessage(t("dictationStopped")));
   useEffect(() => {
     mountedRef.current = true;
     const lockDictation = () => {
       releaseSpeechRecognition(recognitionRef, dictationWantedRef);
       setIsDictating(false);
     };
+    // On mobile, leaving the foreground must cancel external speech capture.
+    // Returning to the app requires a fresh, explicit consent and start.
+    const stopBackgroundDictation = () => {
+      if (!recognitionRef.current) return;
+      lockDictation();
+      notifyDictationStopped();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") stopBackgroundDictation();
+    };
     window.addEventListener("mc-pilot-locked", lockDictation);
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", stopBackgroundDictation);
     return () => {
+      window.removeEventListener("pagehide", stopBackgroundDictation);
+      document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("mc-pilot-locked", lockDictation);
       mountedRef.current = false;
       try { mediaRecorderRef.current?.stop(); } catch { /* ignore */ }
@@ -386,7 +401,8 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
 
     // Browser speech recognition may send raw audio outside MedicalCare before
     // the text redaction step. Require a separate, non-persistent confirmation.
-    if (!window.confirm(t("dictationStartConsent"))) return;
+    if (document.visibilityState === "hidden" || !window.confirm(t("dictationStartConsent")) ||
+        document.visibilityState === "hidden") return;
 
     const epoch = currentPilotIdentityEpoch();
     const account = patientJournalKey(getCurrentIdentity());
@@ -405,7 +421,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
     const isCurrent = () => {
       const patient = latestPatientRef.current;
       const key = String(patient?.idNumber || patient?.id || "").trim();
-      return mountedRef.current && recognitionRef.current === recognition && dictationWantedRef.current &&
+      return document.visibilityState !== "hidden" && mountedRef.current && recognitionRef.current === recognition && dictationWantedRef.current &&
         currentPilotIdentityEpoch() === epoch && patientJournalKey(getCurrentIdentity()) === account &&
         key === patientKey && (patient?.id ?? key) === (selectedPatient?.id ?? patientKey);
     };

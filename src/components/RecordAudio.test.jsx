@@ -296,3 +296,48 @@ it("requires confirmation before clearing a draft and keeps the result near the 
   expect(screen.getByRole("status").textContent).toBe("recordCleared");
   expect(screen.getByRole("status").closest(".transcription-block")).toBeTruthy();
 });
+
+it("aborts background browser dictation and requires fresh confirmation when returning", () => {
+  const instances = [];
+  class SyntheticRecognition {
+    constructor() {
+      this.start = vi.fn();
+      this.stop = vi.fn();
+      this.abort = vi.fn();
+      instances.push(this);
+    }
+  }
+  vi.stubGlobal("SpeechRecognition", SyntheticRecognition);
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic-background" }} onSaveTranscription={vi.fn()} />);
+  const source = screen.getByLabelText("visitSourceText");
+  fireEvent.change(source, { target: { value: "Synthetic note already typed" } });
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  const first = instances[0];
+  const lateEnd = first.onend;
+  const lateResult = first.onresult;
+  visibility.mockReturnValue("hidden");
+  act(() => document.dispatchEvent(new Event("visibilitychange")));
+  expect(first.abort).toHaveBeenCalledTimes(1);
+  expect(first.onresult).toBeNull();
+  expect(screen.getByRole("status").textContent).toBe("dictationStopped");
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  expect(instances).toHaveLength(1);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  visibility.mockReturnValue("visible");
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+    lateEnd();
+    lateResult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: "Late synthetic text" } }] });
+  });
+  expect(first.start).toHaveBeenCalledTimes(1);
+  expect(source.value).toBe("Synthetic note already typed");
+  expect(instances).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "dictationStart" }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(instances).toHaveLength(2);
+  act(() => window.dispatchEvent(new Event("pagehide")));
+  expect(instances[1].abort).toHaveBeenCalledTimes(1);
+  expect(source.value).toBe("Synthetic note already typed");
+});
