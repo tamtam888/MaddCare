@@ -44,7 +44,7 @@ jobs:
           npm test --prefix docs/rls-review
           REQUIRE_HANDOFF_DB=1 npm exec -- vitest run docs/maddvideo-review/handoff.test.js
           node docs/rls-review/verify-live-isolation.mjs
-          node --test docs/maddvideo-review/verify-handoff-http.mjs docs/maddvideo-review/verify-media-read.mjs docs/maddvideo-review/verify-media-upload.mjs docs/maddvideo-review/verify-upload-stage.mjs docs/maddvideo-review/verify-media-http.mjs
+          node --test docs/maddvideo-review/verify-handoff-http.mjs docs/maddvideo-review/verify-media-read.mjs docs/maddvideo-review/verify-media-upload.mjs docs/maddvideo-review/verify-upload-stage.mjs docs/maddvideo-review/verify-media-http.mjs docs/maddvideo-review/verify-media-client.mjs
       - name: Install Chromium for isolated smoke tests
         run: npx playwright install --with-deps chromium
       - name: Verify account-local media in real IndexedDB (synthetic data only)
