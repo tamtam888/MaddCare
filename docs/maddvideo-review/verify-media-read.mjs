@@ -163,3 +163,35 @@ test("read policy is explicit; prior capture and upload consent rules remain unc
   assert.equal((await f.authorize({ authorization, patientId, operation: "play" })).ok, true);
   assert.equal((await f.authorize({ authorization, patientId, operation: "play", requireCurrentConsent: true })).ok, false);
 });
+
+
+test("cancelled list and playback never disclose late metadata or bytes", async () => {
+  const early = fixture(), pre = new AbortController();
+  pre.abort();
+  assert.equal((await early.service.play({ ...request, signal: pre.signal })).status, 409);
+  assert.equal((await early.service.list({ authorization, patientId, signal: pre.signal })).status, 409);
+  assert.equal(early.state.auths + early.state.finds + early.state.reads + early.state.lists, 0);
+  const f = fixture(), listing = new AbortController();
+  f.catalog.list = async () => { listing.abort(); return [row]; };
+  const list = await f.service.list({ authorization, patientId, signal: listing.signal });
+  assert.equal(list.status, 409);
+  assert.deepEqual(await list.json(), { error: "MEDIA_UNAVAILABLE" });
+  const g = fixture(), playing = new AbortController(), storageRead = g.privateStorage.readRange;
+  g.privateStorage.readRange = async args => {
+    assert.equal(args.signal, playing.signal);
+    const result = await storageRead(args);
+    playing.abort();
+    return result;
+  };
+  const play = await g.service.play({ ...request, signal: playing.signal });
+  assert.equal(play.status, 409);
+  assert.equal(play.headers.get("Content-Range"), null);
+  assert.deepEqual(await play.json(), { error: "MEDIA_UNAVAILABLE" });
+});
+
+test("cancelled playback stops before storage when the catalog returns late", async () => {
+  const f = fixture(), controller = new AbortController();
+  f.catalog.find = async () => { controller.abort(); return row; };
+  assert.equal((await f.service.play({ ...request, signal: controller.signal })).status, 409);
+  assert.equal(f.state.reads, 0);
+});

@@ -194,3 +194,32 @@ test("audio and image formats are recognized only with matching approved inspect
     assert.equal((await upload(input({ contentType, mediaType, body: stream(new Uint8Array(data)) }))).ok, true);
   }
 });
+
+
+test("aborting a stalled upload releases the pending reader without inspecting or storing bytes", { timeout: 2000 }, async () => {
+  const f = fixture(), controller = new AbortController();
+  let reading, cancelled = 0;
+  const started = new Promise(resolve => { reading = resolve; });
+  const body = new ReadableStream({
+    pull() { reading(); return new Promise(() => {}); },
+    cancel() { cancelled++; return new Promise(() => {}); },
+  }, { highWaterMark: 0 });
+  const pending = f.upload(input({ body, signal: controller.signal }));
+  await started;
+  controller.abort();
+  assert.deepEqual(await pending, { ok: false, status: 409, error: "MEDIA_UPLOAD_UNAVAILABLE" });
+  assert.equal(cancelled, 1);
+  assert.equal(body.locked, false);
+  assert.equal(f.state.inspected + f.state.puts + f.state.published + f.pending.size, 0);
+});
+
+test("oversized upload rejection does not wait for a stalled producer cancellation", { timeout: 2000 }, async () => {
+  const f = fixture();
+  const body = new ReadableStream({
+    start(c) { c.enqueue(new Uint8Array(33)); },
+    cancel() { return new Promise(() => {}); },
+  });
+  assert.equal((await f.upload(input({ body }))).status, 413);
+  assert.equal(body.locked, false);
+  assert.equal(f.pending.size, 0);
+});

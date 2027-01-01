@@ -72,43 +72,53 @@ export function createMediaReadService({
       ["therapist", "admin"].includes(actor.role) ? actor : null;
   }
   return {
-    async list({ authorization, patientId, offset = 0, limit = 50 } = {}) {
+    async list({ authorization, patientId, offset = 0, limit = 50, signal } = {}) {
       if (!ready) return deny(503);
       if (typeof patientId !== "string" || !idPattern.test(patientId) ||
           !Number.isSafeInteger(offset) || offset < 0 || offset > 1000000 ||
           !Number.isSafeInteger(limit) || limit < 1 || limit > 100) return deny(400);
+      if (signal?.aborted) return deny(409);
       try {
         const actor = await actorFor(authorization, patientId, "list");
+        if (signal?.aborted) return deny(409);
         if (!actor) return deny(403);
         const rows = await catalog.list(patientId, offset, limit);
+        if (signal?.aborted) return deny(409);
         if (!Array.isArray(rows) || rows.length > limit + 1) return deny(503);
         const safe = rows.map(row => safeRow(row, patientId));
         if (safe.some(row => !row) || new Set(safe.map(row => row.id)).size !== safe.length) return deny(403);
         if (!sameActor(actor, await actorFor(authorization, patientId, "list"))) return deny(403);
+        if (signal?.aborted) return deny(409);
         return json(200, {
           media: safe.slice(0, limit).map(({ id, mediaType, originalName, createdAt }) => ({ id, mediaType, originalName, createdAt })),
           nextOffset: safe.length > limit ? offset + limit : null,
         });
-      } catch { return deny(503); }
+      } catch { return deny(signal?.aborted ? 409 : 503); }
     },
-    async play({ authorization, patientId, mediaId, start = 0, end = maxRange - 1 } = {}) {
+    async play({ authorization, patientId, mediaId, start = 0, end = maxRange - 1, signal } = {}) {
       if (!ready) return deny(503);
       const id = normalizedId(mediaId);
       if (typeof patientId !== "string" || !idPattern.test(patientId) || !id ||
           !Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
           start < 0 || end < start || end - start >= maxRange) return deny(400);
+      if (signal?.aborted) return deny(409);
       try {
         const actor = await actorFor(authorization, patientId, "play");
+        if (signal?.aborted) return deny(409);
         if (!actor) return deny(403);
         const row = safeRow(await catalog.find(patientId, id), patientId, id);
+        if (signal?.aborted) return deny(409);
         if (!row) return deny(403);
         if (!sameActor(actor, await actorFor(authorization, patientId, "play"))) return deny(403);
-        const result = await privateStorage.readRange({ path: row.path, start, end });
+        if (signal?.aborted) return deny(409);
+        const result = await privateStorage.readRange({ path: row.path, start, end, ...(signal ? { signal } : {}) });
+        if (signal?.aborted) return deny(409);
         const size = result?.totalSize, bytes = result?.bytes, contentType = result?.contentType;
         if (!Number.isSafeInteger(size) || size <= 0 ||
             typeof contentType !== "string" || !mimeTypes[row.mediaType].has(contentType) ||
             !(bytes instanceof Uint8Array)) return deny(503);
         if (!sameActor(actor, await actorFor(authorization, patientId, "play"))) return deny(403);
+        if (signal?.aborted) return deny(409);
         if (start >= size) return new Response(null, { status: 416, headers: { ...headers, "Content-Range": "bytes */" + size } });
         const last = Math.min(end, size - 1);
         if (bytes.byteLength !== last - start + 1 || bytes.byteLength > maxRange) return deny(503);
@@ -117,7 +127,7 @@ export function createMediaReadService({
           "Content-Range": "bytes " + start + "-" + last + "/" + size,
           "Accept-Ranges": "bytes", "Content-Disposition": "inline",
         } });
-      } catch { return deny(503); }
+      } catch { return deny(signal?.aborted ? 409 : 503); }
     },
   };
 }

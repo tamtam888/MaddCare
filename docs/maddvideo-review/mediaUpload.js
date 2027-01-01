@@ -38,25 +38,33 @@ async function readBounded(body, maxBytes, expectedLength, signal) {
   const reader = body.getReader();
   const chunks = [];
   let total = 0;
+  // Cancel a pending read immediately, without awaiting an untrusted producer's
+  // cancel completion. A disconnected/stalled upload must not hold private bytes.
+  const cancel = () => { try { void reader.cancel().catch(() => {}); } catch { /* reject safely */ } };
   try {
+    signal?.addEventListener("abort", cancel, { once: true });
     for (;;) {
-      if (signal?.aborted) { await reader.cancel(); return { status: 409 }; }
+      if (signal?.aborted) { cancel(); return { status: 409 }; }
       const { done, value } = await reader.read();
+      if (signal?.aborted) return { status: 409 };
       if (done) break;
-      if (!(value instanceof Uint8Array)) { await reader.cancel(); return { status: 400 }; }
-      if (value.byteLength > maxBytes - total) { await reader.cancel(); return { status: 413 }; }
+      if (!(value instanceof Uint8Array)) { cancel(); return { status: 400 }; }
+      if (value.byteLength > maxBytes - total) { cancel(); return { status: 413 }; }
       if (!value.byteLength) continue;
       total += value.byteLength;
       chunks.push(new Uint8Array(value));
     }
-    if (!total || (expectedLength !== undefined && total !== expectedLength)) return { status: 400 };
     if (signal?.aborted) return { status: 409 };
+    if (!total || (expectedLength !== undefined && total !== expectedLength)) return { status: 400 };
     const bytes = new Uint8Array(total);
     let position = 0;
     for (const chunk of chunks) { bytes.set(chunk, position); position += chunk.byteLength; }
     return { bytes };
-  } catch { return { status: 400 }; }
-  finally { reader.releaseLock(); }
+  } catch { return { status: signal?.aborted ? 409 : 400 }; }
+  finally {
+    signal?.removeEventListener("abort", cancel);
+    reader.releaseLock();
+  }
 }
 
 // Required staging contracts:
