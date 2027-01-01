@@ -8,7 +8,8 @@ import { supabase } from "../lib/supabase";
 import { deletePatientFromSupabase, loadPatientsFromSupabase, upsertPatientBatch } from "../utils/patientCloudService.js";
 
 vi.mock("../medplumClient", () => ({ medplum: {} }));
-vi.mock("../lib/supabase", () => ({ supabase: { from: vi.fn() } }));
+// Explicitly model the configured, mocked transport without a real backend.
+vi.mock("../lib/supabase", () => ({ isSupabaseConfigured: false, supabase: { from: vi.fn() } }));
 
 const syntheticPatient = {
   idNumber: "synthetic-001",
