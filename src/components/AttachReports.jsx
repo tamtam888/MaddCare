@@ -7,6 +7,7 @@ import { redactClinicalPayload } from "../../server/aiPrivacy.js";
 import { buildReportMetrics, metricNumber } from "../../server/reportMetrics.js";
 import { fetchReviewedAi } from "../lib/aiRequest.js";
 import { currentPilotIdentityEpoch } from "../lib/pilotSession.js";
+import { createLocalReportPrintFrame } from "../utils/localReportPrint.js";
 
 function AttachReports(props) {
   // A draft, local patient header and pending AI request belong to one patient.
@@ -27,6 +28,7 @@ function PatientScopedReports({
   const [exportError, setExportError] = useState("");
   const exportRevision = useRef(0);
   const exporting = useRef(false);
+  const printFrame = useRef(null);
   const [aiError, setAiError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
   const [aiPreview, setAiPreview] = useState(null);
@@ -206,7 +208,10 @@ function PatientScopedReports({
   const canSaveReport = !isSaving && (pendingReport
     ? pendingReport.epoch === currentPilotIdentityEpoch() : canFinalizeReport);
   // A previous export must not complete after content, source or approval changes.
-  useLayoutEffect(() => { exportRevision.current += 1; }, [reportText, patientHeader, reviewContext, reportApproved, canFinalizeReport]);
+  useLayoutEffect(() => {
+    exportRevision.current += 1;
+    return () => { printFrame.current?.dispose(); printFrame.current = null; };
+  }, [reportText, patientHeader, reviewContext, reportApproved, canFinalizeReport]);
 
   useLayoutEffect(() => {
     return () => activeRequest.current?.abort();
@@ -388,6 +393,25 @@ function PatientScopedReports({
     page.drawText(valueText, { x, y: y - 12, size: valueSize, font });
   }
 
+  const handlePrintReport = () => {
+    if (!canFinalizeNow()) return;
+    setExportError("");
+    printFrame.current?.dispose();
+    printFrame.current = null;
+    try {
+      const frame = createLocalReportPrintFrame(document, {
+        lang, date: formatDateTimeDMY(new Date()), header: patientHeader,
+        metrics: kpiLines(kpi), report: reportText,
+      });
+      printFrame.current = frame;
+      frame.print();
+    } catch {
+      printFrame.current?.dispose();
+      printFrame.current = null;
+      setExportError(he ? "לא ניתן לפתוח את אפשרות ההדפסה במכשיר זה. הטיוטה נשארה במסך." : "Printing could not be opened on this device. Your draft remains in the editor.");
+    }
+  };
+
   const handleDownloadPdf = async () => {
     if (!canFinalizeNow() || exporting.current) return;
     const revision = exportRevision.current;
@@ -398,7 +422,7 @@ function PatientScopedReports({
       await buildAndDownloadPdf(revision, epoch);
     } catch {
       if (mounted.current && epoch === currentPilotIdentityEpoch() && revision === exportRevision.current) {
-        setExportError(he ? "לא ניתן לייצא את הדוח ל-PDF. ייתכן שהגופן הקיים אינו תומך בכל התווים. הטיוטה נשארה במסך." : "PDF export failed. The current font may not support all characters. Your draft remains in the editor.");
+        setExportError(he ? "לא ניתן להוריד PDF ישירות. נסו הדפסה / שמירה ל-PDF לתמיכה בעברית. הטיוטה נשארה במסך." : "Direct PDF export failed. Try Print / Save PDF for multilingual text. Your draft remains in the editor.");
       }
     } finally {
       exporting.current = false;
@@ -707,6 +731,9 @@ function PatientScopedReports({
       <div className="reports-actions-bottom">
         <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canSaveReport}>
           {t(isSaving ? 'reportSaving' : pendingReport ? 'reportRetrySave' : 'reportSaveToPatient')}
+        </button>
+        <button type="button" className="reports-pill" onClick={handlePrintReport} disabled={!canFinalizeReport}>
+          {he ? "הדפסה / שמירה ל-PDF" : "Print / Save PDF"}
         </button>
         <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canFinalizeReport}>
           {t('reportDownloadPdf')}

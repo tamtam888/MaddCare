@@ -273,3 +273,18 @@ it("reports a PDF font failure without losing draft or exposing raw errors", asy
   expect(alert.textContent).not.toContain("WinAnsi");
   expect(draft.value).toBe("טיוטת דמה בעברית");
 });
+
+it("requires approval for printing the AI draft and invalidates it after source changes", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({ ok: true, json: async () => ({ reportText: "Synthetic draft" }) }));
+  const props = { patient: syntheticPatient, patientId: syntheticPatient.idNumber, totalHistoryCount: 2 };
+  const { rerender } = render(<AttachReports {...props} selectedEntries={[visit("one", "Fixture")]} />);
+  generate();
+  send();
+  await waitFor(() => expect(screen.getByPlaceholderText("reportPlaceholder").value).toBe("Synthetic draft"));
+  const print = screen.getByRole("button", { name: "הדפסה / שמירה ל-PDF" });
+  expect(print.disabled).toBe(true);
+  approve();
+  expect(print.disabled).toBe(false);
+  rerender(<AttachReports {...props} selectedEntries={[visit("two", "Other fixture")]} />);
+  expect(print.disabled).toBe(true);
+});

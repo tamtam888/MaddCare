@@ -1,4 +1,6 @@
 import { test, expect } from "@playwright/test";
+import { readFileSync } from "node:fs";
+import { PDFDocument } from "pdf-lib";
 
 const baseURL = "http://127.0.0.1:4173";
 
@@ -1082,3 +1084,29 @@ for (const language of ["en", "he"]) {
     await expect(draft).not.toHaveValue("");
   });
 }
+
+test("isolated multilingual print renderer retains long clinical text in a multi-page PDF", async ({ page, browserName }) => {
+  test.skip(browserName !== "chromium", "Chromium PDF rendering");
+  await page.setContent("<!doctype html><html><head></head><body></body></html>");
+  const source = readFileSync(new URL("../src/utils/localReportPrint.js", import.meta.url), "utf8");
+  await page.addScriptTag({ content: source.replaceAll("export function", "function") + "\nwindow.mcPrint = { populatePrintableReport, createLocalReportPrintFrame };" });
+  const fixture = { lang: "he", date: "01/12/2026", header: "פרטי דמה בלבד", metrics: ["Selected records: 1 / 2"],
+    report: "הערת דמה 5/10\nEnglish fixture <img src='https://example.invalid/fixture'>\n" +
+      Array.from({ length: 120 }, (_, i) => "שורת דמה " + (i + 1) + " - Synthetic line " + (i + 1)).join("\n") };
+  const result = await page.evaluate(data => {
+    const frame = window.mcPrint.createLocalReportPrintFrame(document, data);
+    const element = document.querySelector("iframe");
+    const doc = element.contentDocument;
+    const info = { dir: doc.documentElement.dir, images: doc.querySelectorAll("img").length,
+      last: doc.querySelector("section:last-child p:last-child").textContent, sandbox: element.getAttribute("sandbox") };
+    element.contentWindow.dispatchEvent(new element.contentWindow.Event("afterprint"));
+    info.disposed = !document.querySelector("iframe");
+    frame.dispose();
+    window.mcPrint.populatePrintableReport(document, data);
+    return info;
+  }, fixture);
+  expect(result).toEqual({ dir: "rtl", images: 0, last: "שורת דמה 120 - Synthetic line 120", sandbox: "allow-same-origin allow-modals", disposed: true });
+  const bytes = await page.pdf({ preferCSSPageSize: true });
+  const pdf = await PDFDocument.load(bytes);
+  expect(pdf.getPageCount()).toBeGreaterThan(1);
+});
