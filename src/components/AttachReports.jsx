@@ -8,6 +8,7 @@ import { buildReportMetrics, metricNumber } from "../../server/reportMetrics.js"
 import { fetchReviewedAi } from "../lib/aiRequest.js";
 import { currentPilotIdentityEpoch } from "../lib/pilotSession.js";
 import { createLocalReportPrintFrame } from "../utils/localReportPrint.js";
+import { openReportEmailDraft } from "../utils/reportEmailDraft.js";
 
 function AttachReports(props) {
   // A draft, local patient header and pending AI request belong to one patient.
@@ -561,36 +562,10 @@ function PatientScopedReports({
 
   const handleSendEmail = () => {
     if (!canFinalizeNow()) return;
-    const subject = encodeURIComponent("Treatment Report");
-    const bodyParts = [];
-
-    bodyParts.push("PATIENT DETAILS (local / paste):");
-    const headerText = String(patientHeader || "").trim();
-    if (headerText) bodyParts.push(headerText);
-    else {
-      bodyParts.push("Patient Name: ______________________________");
-      bodyParts.push("Patient ID: _________________________________");
-      bodyParts.push("DOB: _______________________________________");
-      bodyParts.push("Therapist: __________________________________");
-      bodyParts.push("Reporting Period: ___________________________");
-    }
-
-    const lines = kpiLines(kpi);
-    if (lines.length) {
-      bodyParts.push("");
-      bodyParts.push("DASHBOARD:");
-      bodyParts.push(...lines);
-    }
-
-    bodyParts.push("");
-    bodyParts.push("CLINICAL REPORT:");
-    bodyParts.push("");
-    const content = String(reportText || "").trim();
-    if (content) bodyParts.push(content);
-
-    if (!window.confirm(he ? "הדוח עשוי לכלול מידע רפואי מזהה. ייפתח יישום דואר חיצוני; בדקו את הנמען ואת אמצעי ההעברה לפני שליחה. להמשיך?" : "This report may contain identifiable medical information. An external email app will open; verify the recipient and sharing method before sending. Continue?")) return;
-    const body = encodeURIComponent(bodyParts.join("\n"));
-    window.location.href = `mailto:?subject=${subject}&body=${body}`;
+    const epoch = currentPilotIdentityEpoch();
+    if (!window.confirm(he ? "ייפתח אימייל ריק ללא פרטי המטופל. אם נדרש לשתף את הדוח, שמרו אותו כ-PDF וצרפו אותו רק בערוץ מאובטח ומאושר לאחר בדיקת הנמען. להמשיך?" : "An empty email draft will open without patient details. To share the report, save it as a PDF and attach it only through an approved secure channel after verifying the recipient. Continue?")) return;
+    if (!mounted.current || currentPilotIdentityEpoch() !== epoch || !canFinalizeNow()) return;
+    openReportEmailDraft();
   };
 
   const handleSaveToPatient = async () => {

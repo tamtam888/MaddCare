@@ -2,6 +2,7 @@
 import { render, screen, fireEvent, cleanup, waitFor, act } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import AttachReports from "./AttachReports";
+import * as reportEmail from "../utils/reportEmailDraft.js";
 vi.mock("../i18n/LanguageContext",()=>({useLanguage:()=>({t:key=>key,lang:"he"})}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();vi.restoreAllMocks()});
 it("previews redacted selected clinical content, preserves local header, and sends only after approval",async()=>{
@@ -287,4 +288,23 @@ it("requires approval for printing the AI draft and invalidates it after source 
   expect(print.disabled).toBe(false);
   rerender(<AttachReports {...props} selectedEntries={[visit("two", "Other fixture")]} />);
   expect(print.disabled).toBe(true);
+});
+
+
+it("opens only an empty external email draft without receiving any patient content", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  const open = vi.spyOn(reportEmail, "openReportEmailDraft").mockImplementation(() => {});
+  render(<AttachReports patient={syntheticPatient} patientId={syntheticPatient.idNumber}
+    selectedEntries={[visit("one", "Synthetic clinical content")]} totalHistoryCount={1} />);
+  fireEvent.click(screen.getByRole("button", { name: "reportFillPatientDetails" }));
+  const draft = screen.getByPlaceholderText("reportPlaceholder");
+  fireEvent.change(draft, { target: { value: "SYNTHETIC_PRIVATE_REPORT" } });
+  fireEvent.click(screen.getByRole("button", { name: "reportSendEmail" }));
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledWith();
+  expect(draft.value).toBe("SYNTHETIC_PRIVATE_REPORT");
+  confirm.mockReturnValue(false);
+  fireEvent.click(screen.getByRole("button", { name: "reportSendEmail" }));
+  expect(open).toHaveBeenCalledTimes(1);
 });

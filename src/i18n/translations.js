@@ -389,7 +389,7 @@ export const translations = {
     reportSaveFailed: 'The report was not confirmed saved locally. The submitted draft is retained; retry the same report.',
     reportSavedLocally: 'Report saved on this device. Cloud sync is tracked separately.',
     reportDownloadPdf: 'Download PDF',
-    reportSendEmail: 'Send Email',
+    reportSendEmail: 'Open email draft',
 
     // LoginPage
     loginUsername: 'Username',
@@ -975,7 +975,7 @@ export const translations = {
     reportSaveFailed: 'שמירת הדוח במכשיר לא אושרה. הטיוטה שהוגשה נשמרה במסך ואפשר לנסות שוב את אותו דוח.',
     reportSavedLocally: 'הדוח נשמר במכשיר. מצב הסנכרון לענן מוצג בנפרד.',
     reportDownloadPdf: 'הורד PDF',
-    reportSendEmail: 'שלח אימייל',
+    reportSendEmail: 'פתיחת טיוטת אימייל',
 
     // LoginPage
     loginUsername: 'שם משתמש',
