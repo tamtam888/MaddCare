@@ -1,8 +1,11 @@
-// AI proxy authorization. No database writes, service-role key or patient identifiers.
+// AI proxy authorization. No database writes or service-role key. Patient scope stays in the application proxy.
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 const ID = /^\d{9}$/;
 const JWT = /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
 const roles = new Set(["therapist", "admin"]);
+export function validAiPatientScope(value) {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{3,80}$/.test(value);
+}
 function decode(token) {
   if (typeof token !== "string" || token.length > 16384 || !JWT.test(token)) return null;
   try {
@@ -24,14 +27,14 @@ function publicKeyAllowed(key) {
 }
 
 export function createAiAuthorization({ supabaseUrl, publicKey, fetchImpl = globalThis.fetch,
-  now = () => Math.floor(Date.now() / 1000) } = {}) {
+  now = () => Math.floor(Date.now() / 1000), requirePatientScope = false } = {}) {
   // Only the configured hosted project is trusted. Never follow redirects
   // with a caller's bearer token or use a service-role key for the profile read.
   const origin = typeof supabaseUrl === "string" &&
     /^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(supabaseUrl) ? supabaseUrl.replace(/\/$/, "") : null;
   const configured = Boolean(origin && publicKeyAllowed(publicKey) && typeof fetchImpl === "function");
   const issuer = origin && origin + "/auth/v1";
-  return async function authorize(authorization) {
+  return async function authorize(authorization, patientScope) {
     if (!configured) return { status: 503 };
     if (typeof authorization !== "string" || !authorization.startsWith("Bearer ")) return { status: 401 };
     const token = authorization.slice(7);
@@ -44,7 +47,7 @@ export function createAiAuthorization({ supabaseUrl, publicKey, fetchImpl = glob
         !Number.isSafeInteger(claims.iat) || claims.iat > t ||
         (claims.nbf !== undefined && (!Number.isSafeInteger(claims.nbf) || claims.nbf > t))) return { status: 401 };
     const claimed = clinicalMetadata(claims.app_metadata);
-    if (!claimed) return { status: 403 };
+    if (!claimed || (requirePatientScope && !validAiPatientScope(patientScope))) return { status: 403 };
     const get = url => fetchImpl(url, {
       method: "GET", headers: { apikey: publicKey, Authorization: authorization, Accept: "application/json" },
       redirect: "error", cache: "no-store", signal: AbortSignal.timeout(5000),
@@ -68,6 +71,21 @@ export function createAiAuthorization({ supabaseUrl, publicKey, fetchImpl = glob
       const profiles = await profileResponse.json();
       if (!Array.isArray(profiles) || profiles.length !== 1 || profiles[0]?.active !== true ||
           profiles[0].national_id !== trusted.nationalId || profiles[0].role !== trusted.role) return { status: 403 };
+      if (requirePatientScope) {
+        // Fetch only identity and access columns, no clinical JSON; apply current RLS
+        // and independently check ownership/shared access using trusted profile.
+        const patientUrl = new URL(origin + "/rest/v1/mc_patients");
+        patientUrl.searchParams.set("select", "id_number,therapist_id,allowed_therapists");
+        patientUrl.searchParams.set("id_number", "eq." + patientScope);
+        patientUrl.searchParams.set("limit", "2");
+        const patientResponse = await get(patientUrl.href);
+        if (!patientResponse.ok) return { status: [401, 403].includes(patientResponse.status) ? 403 : 503 };
+        const patients = await patientResponse.json();
+        if (!Array.isArray(patients) || patients.length !== 1 || patients[0]?.id_number !== patientScope) return { status: 403 };
+        const patient = patients[0];
+        if (trusted.role !== "admin" && patient.therapist_id !== trusted.nationalId &&
+          !(Array.isArray(patient.allowed_therapists) && patient.allowed_therapists.includes(trusted.nationalId))) return { status: 403 };
+      }
       if (claims.exp <= now()) return { status: 401 };
       return { status: 200, userId: user.id };
     } catch {
@@ -81,7 +99,8 @@ export function requireAiAuthorization(authorize, checkRateLimit) {
     res.setHeader("Cache-Control", "no-store");
     let status;
     try {
-      const result = await authorize(req.get("authorization"));
+      const patientScope = req.get("x-medicalcare-patient");
+      const result = await authorize(req.get("authorization"), patientScope);
       status = result.status;
       if (status === 200 && !UUID.test(String(result.userId ?? ""))) status = 503;
       if (status === 200 && checkRateLimit) {
@@ -92,7 +111,10 @@ export function requireAiAuthorization(authorize, checkRateLimit) {
         }
         if (rate.status !== 200) status = 503;
       }
-      if (status === 200) req.aiVerifiedUserId = result.userId;
+      if (status === 200) {
+        req.aiVerifiedUserId = result.userId;
+        req.aiPatientScope = patientScope;
+      }
     } catch { status = 503; }
     if (status === 200) return next();
     return sendAiAuthorizationFailure(res, status);
@@ -107,11 +129,11 @@ export function sendAiAuthorizationFailure(res, status) {
 
 // Revalidate the original, admitted account at both provider boundaries. Do not
 // debit the quota again, cache authorization, or expose an unauthorized result.
-export async function runRecheckedAi({ authorize, authorization, expectedUserId, invoke }) {
+export async function runRecheckedAi({ authorize, authorization, expectedUserId, patientScope, invoke }) {
   async function check() {
     if (!UUID.test(String(expectedUserId ?? ""))) return 503;
     try {
-      const result = await authorize(authorization);
+      const result = await authorize(authorization, patientScope);
       if (result.status === 401 || result.status === 403) return result.status;
       if (result.status !== 200) return 503;
       return result.userId === expectedUserId ? 200 : 403;

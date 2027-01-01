@@ -82,7 +82,7 @@ function improveTranscriptionLocal(text) {
  *   - AbortError                    — cancelled by caller or timed out
  *   - Error(message)                — server returned an error or empty response
  */
-async function improveTranscriptionViaServer(text, { signal } = {}) {
+async function improveTranscriptionViaServer(text, { signal, patientAccessId } = {}) {
   const baseUrl = getAiServerUrl();
   if (!baseUrl) {
     const err = new Error("AI_UNAVAILABLE");
@@ -112,6 +112,7 @@ async function improveTranscriptionViaServer(text, { signal } = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
+      patientAccessId,
       signal: timeoutController.signal,
     });
 
@@ -476,7 +477,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
       let improvedText = "";
       let kind = "ai";
       try {
-        improvedText = await improveTranscriptionViaServer(outgoing, { signal: controller.signal });
+        improvedText = await improveTranscriptionViaServer(outgoing, { signal: controller.signal, patientAccessId: String(selectedPatient?.idNumber || "").trim() });
         setStatusMessage(t("recordAiReady"));
       } catch (err) {
         // User navigated away or timed out — clear quietly

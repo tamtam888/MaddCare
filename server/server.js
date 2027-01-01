@@ -27,6 +27,7 @@ app.use(cors({ origin: allowedOrigin }));
 const authorizeAi = createAiAuthorization({
   supabaseUrl: process.env.SUPABASE_URL,
   publicKey: process.env.SUPABASE_PUBLISHABLE_KEY || process.env.SUPABASE_ANON_KEY,
+  requirePatientScope: true,
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
 app.use("/api/ai", requireAiAuthorization(authorizeAi, createAiRateLimiter()));
@@ -116,16 +117,16 @@ app.post("/api/ai/treatment-report", async (req, res) => {
       "If care plan goals exist, align goals and statuses with them.",
       "",
       "Care plan context JSON (may be null):",
-      JSON.stringify(redactClinicalPayload(safeCarePlan), null, 2),
+      JSON.stringify(redactClinicalPayload(safeCarePlan, { patientId: req.aiPatientScope }), null, 2),
       "",
       "Selected visits JSON:",
-      JSON.stringify(redactClinicalPayload(safeVisits), null, 2),
+      JSON.stringify(redactClinicalPayload(safeVisits, { patientId: req.aiPatientScope }), null, 2),
     ].join("\n");
 
     const payload = buildChatPayload({ model, system, user, temperature: 0.2, max_tokens: 1400 });
     const checked = await runRecheckedAi({
       authorize: authorizeAi, authorization: req.get("authorization"),
-      expectedUserId: req.aiVerifiedUserId,
+      expectedUserId: req.aiVerifiedUserId, patientScope: req.aiPatientScope,
       invoke: () => callOpenAI({ apiKey, payload }),
     });
     if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);
@@ -153,7 +154,7 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     const apiKey = requireApiKey(res);
     if (!apiKey) return;
 
-    const input = redactClinicalText(req.body?.text || "").trim();
+    const input = redactClinicalText(req.body?.text || "", { patientId: req.aiPatientScope }).trim();
     if (!input) {
       return res.status(400).json({ error: "Missing text" });
     }
@@ -227,7 +228,7 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     const payload = buildChatPayload({ model, system, user, temperature: 0.15, max_tokens: 800 });
     const checked = await runRecheckedAi({
       authorize: authorizeAi, authorization: req.get("authorization"),
-      expectedUserId: req.aiVerifiedUserId,
+      expectedUserId: req.aiVerifiedUserId, patientScope: req.aiPatientScope,
       invoke: () => callOpenAI({ apiKey, payload }),
     });
     if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);

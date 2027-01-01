@@ -14,6 +14,10 @@ export async function sendAuthenticatedAiRequest(endpoint, options, {
       !["/api/ai/improve-visit", "/api/ai/treatment-report"].includes(url.pathname)) {
     throw new Error("Invalid AI service endpoint");
   }
+  const { patientAccessId, ...requestOptions } = options;
+  if (typeof patientAccessId !== "string" || !/^[A-Za-z0-9_-]{3,80}$/.test(patientAccessId)) {
+    throw new Error("Verified patient scope required");
+  }
   const identity = getIdentity();
   const epoch = getEpoch();
   const { data, error } = await getSession();
@@ -28,8 +32,8 @@ export async function sendAuthenticatedAiRequest(endpoint, options, {
     throw new Error("Verified clinical session required");
   }
   const response = await fetchImpl(url.href, {
-    ...options, method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + session.access_token },
+    ...requestOptions, method: "POST", credentials: "omit", redirect: "error", cache: "no-store",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + session.access_token, "X-MedicalCare-Patient": patientAccessId },
   });
   assertCurrent();
   return response;
@@ -38,6 +42,9 @@ export async function sendAuthenticatedAiRequest(endpoint, options, {
 // Existing component tests use a mocked transport; no bypass is compiled
 // into the production or dedicated synthetic browser build.
 export function fetchReviewedAi(endpoint, options) {
-  if (import.meta.env.MODE === "test" && !import.meta.env.PROD) return fetch(endpoint, options);
+  if (import.meta.env.MODE === "test" && !import.meta.env.PROD) {
+    const { patientAccessId, ...requestOptions } = options;
+    return fetch(endpoint, { ...requestOptions, headers: { ...requestOptions.headers, "X-MedicalCare-Patient": patientAccessId } });
+  }
   return sendAuthenticatedAiRequest(endpoint, options);
 }

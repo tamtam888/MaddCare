@@ -241,6 +241,7 @@ function PatientScopedReports({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(outgoing),
+        patientAccessId: String(patientId || patient?.idNumber || "").trim(),
         signal: controller.signal,
       });
 

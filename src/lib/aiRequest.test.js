@@ -5,6 +5,7 @@ vi.mock("./supabase", () => ({ supabase: {} }));
 vi.mock("./pilotSession", () => ({ currentPilotIdentityEpoch: vi.fn(), requireClinicalPilotIdentity: vi.fn() }));
 
 const endpoint = "https://ai.example.invalid/api/ai/treatment-report";
+const patientAccessId = "synthetic-patient";
 const body = JSON.stringify({ visits: [{ summary: "Synthetic visit" }] });
 function fixture() {
   const session = { user: { id: "synthetic-user" }, access_token: "fake-access-token",
@@ -20,12 +21,14 @@ function fixture() {
 describe("reviewed AI request account binding (synthetic data)", () => {
   it.each(["/api/ai/treatment-report", "/api/ai/improve-visit"])("sends a bearer token only in headers for %s", async path => {
     const { deps, fetchImpl } = fixture();
-    await sendAuthenticatedAiRequest("https://ai.example.invalid" + path, { body }, deps);
+    await sendAuthenticatedAiRequest("https://ai.example.invalid" + path, { body, patientAccessId }, deps);
     expect(fetchImpl).toHaveBeenCalledWith("https://ai.example.invalid" + path, expect.objectContaining({
-      body, headers: { "Content-Type": "application/json", Authorization: "Bearer fake-access-token" },
+      body, headers: { "Content-Type": "application/json", Authorization: "Bearer fake-access-token", "X-MedicalCare-Patient": patientAccessId },
       redirect: "error", credentials: "omit", cache: "no-store",
     }));
     expect(fetchImpl.mock.calls[0][1].body).not.toContain("fake-access-token");
+    expect(fetchImpl.mock.calls[0][1].body).not.toContain(patientAccessId);
+    expect(fetchImpl.mock.calls[0][1]).not.toHaveProperty("patientAccessId");
   });
 
   it("fails rather than sending after account change during session lookup", async () => {
@@ -34,7 +37,7 @@ describe("reviewed AI request account binding (synthetic data)", () => {
       getEpoch.mockReturnValue(2);
       return { data: { session } };
     });
-    await expect(sendAuthenticatedAiRequest(endpoint, { body }, deps)).rejects.toThrow("Clinical session changed");
+    await expect(sendAuthenticatedAiRequest(endpoint, { body, patientAccessId }, deps)).rejects.toThrow("Clinical session changed");
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -42,7 +45,7 @@ describe("reviewed AI request account binding (synthetic data)", () => {
     const { deps, session, getSession, fetchImpl } = fixture();
     for (const candidate of [null, { ...session, expires_at: 1 }, { ...session, user: { id: "other" } }]) {
       getSession.mockResolvedValueOnce({ data: { session: candidate } });
-      await expect(sendAuthenticatedAiRequest(endpoint, { body }, deps)).rejects.toThrow();
+      await expect(sendAuthenticatedAiRequest(endpoint, { body, patientAccessId }, deps)).rejects.toThrow();
     }
     expect(fetchImpl).not.toHaveBeenCalled();
   });
@@ -51,7 +54,7 @@ describe("reviewed AI request account binding (synthetic data)", () => {
     const { deps, getSession, fetchImpl } = fixture();
     for (const url of ["http://ai.example.invalid/api/ai/improve-visit", "https://ai.example.invalid/other",
       "https://user@ai.example.invalid/api/ai/treatment-report"]) {
-      await expect(sendAuthenticatedAiRequest(url, { body }, deps)).rejects.toThrow("Invalid AI service endpoint");
+      await expect(sendAuthenticatedAiRequest(url, { body, patientAccessId }, deps)).rejects.toThrow("Invalid AI service endpoint");
     }
     expect(getSession).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
@@ -61,7 +64,16 @@ describe("reviewed AI request account binding (synthetic data)", () => {
     const { deps, fetchImpl } = fixture();
     const controller = new AbortController();
     controller.abort();
-    await expect(sendAuthenticatedAiRequest(endpoint, { body, signal: controller.signal }, deps)).rejects.toMatchObject({ name: "AbortError" });
+    await expect(sendAuthenticatedAiRequest(endpoint, { body, patientAccessId, signal: controller.signal }, deps)).rejects.toMatchObject({ name: "AbortError" });
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+});
+
+it("rejects missing or unsafe patient scope before token lookup", async () => {
+  const { deps, getSession, fetchImpl } = fixture();
+  for (const scope of [undefined, "", "abc,def", "abc?def"]) {
+    await expect(sendAuthenticatedAiRequest(endpoint, { body, patientAccessId: scope }, deps)).rejects.toThrow("Verified patient scope required");
+  }
+  expect(getSession).not.toHaveBeenCalled();
+  expect(fetchImpl).not.toHaveBeenCalled();
 });
