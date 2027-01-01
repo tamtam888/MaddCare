@@ -186,3 +186,23 @@
   padding: 0.6rem;
   margin-block: 0.3rem;
 }
+
+.record-patient, .record-subtitle { overflow-wrap: anywhere; }
+.record-audio-container .privacy-inline-notice { color: #4b5563; font-size: .875rem; }
+.record-audio-container button:focus-visible,
+.record-audio-container summary:focus-visible,
+.record-audio-container input:focus-visible,
+.record-audio-container textarea:focus-visible {
+  outline: 2px solid #5145a6;
+  outline-offset: 2px;
+}
+.record-device-checkpoint summary { min-height: 44px; display: list-item; padding-block: .5rem; box-sizing: border-box; }
+.record-audio-container .audio-preview { margin-block: .5rem .75rem; }
+.record-audio-container .audio-preview audio { width: 100%; max-width: 100%; }
+@media (max-width: 640px) {
+  .record-controls-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .record-controls-row .record-btn { min-width: 0; white-space: normal; padding: .5rem; text-align: center; }
+  .record-controls-row .record-btn-main { grid-column: 1 / -1; }
+  .record-footer-buttons .record-save-btn { flex-basis: 100%; font-weight: 700; }
+  .record-device-checkpoint input { font-size: 16px; min-height: 44px; }
+}

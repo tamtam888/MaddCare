@@ -515,6 +515,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
 
   const handleClear = async () => {
     if (audioRestoring || recordingPhaseRef.current !== "idle") return;
+    if (!window.confirm(t("visitClearDraftConfirm"))) return;
     if (audioId) {
       try { if (!await deleteAudioBlob(audioId, patientKey)) { setStatusMessage(t("localMediaOperationFailed")); return; } }
       catch { setStatusMessage(t("localMediaOperationFailed")); return; }
@@ -724,6 +725,12 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
       </div>
       {!canUseSpeechRecognition && <p className="privacy-inline-notice">{t("dictationUnavailable")}</p>}
 
+      {audioURL && (
+        <div className="audio-preview">
+          <audio aria-label={t("recordAudioPreview")} controls preload="metadata" src={audioURL} />
+        </div>
+      )}
+
       <div className="transcription-block">
         <div className="transcription-header">
           <label htmlFor="record-source-text" className="details-label">{t('visitSourceText')}</label>
@@ -804,15 +811,12 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
             {t('clear')}
           </button>
         </div>
+        <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
       </div>
 
       <p className="privacy-inline-notice">{t('aiPrivacyNotice')} {t('dictationPrivacyNotice')}</p>
 
-      {audioURL && (
-        <div className="audio-preview">
-          <audio controls preload="metadata" src={audioURL} />
-        </div>
-      )}
+
 
       {canCheckpoint && <details className="record-device-checkpoint">
         <summary>{t("visitCheckpointTitle")}</summary>
@@ -830,7 +834,7 @@ export default function RecordAudio({ selectedPatient, onSaveTranscription, onSa
         </div>
       </details>}
       {hasUnsavedDraft && <p className="privacy-inline-notice">{t(draftCache ? "visitSessionDraftNotice" : "visitUnsavedNotice")}</p>}
-      <div className="record-status-line" role="status" aria-live="polite">{statusMessage}</div>
+ 
     </div>
   );
 }

@@ -76,3 +76,19 @@ it("does not show a warning when leaving an empty treatment", () => {
   expect(confirm).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("Treatment draft")).toBeNull();
 });
+
+it("keeps full patient identity available, labels search and blocks an entry without an ID", () => {
+  render(<MemoryRouter initialEntries={["/treatment"]}><TreatmentPage patients={[
+    { idNumber: "synthetic-a", firstName: "Synthetic", lastName: "Long patient name" },
+    { firstName: "Unidentified" },
+  ]} /></MemoryRouter>);
+  const search = screen.getByRole("textbox", { name: "treatmentSearchPlaceholder" });
+  expect(screen.getByText("Synthetic Long patient name")).toBeTruthy();
+  const buttons = screen.getAllByRole("button", { name: "startSession" });
+  expect(buttons[0].disabled).toBe(false);
+  expect(buttons[1].disabled).toBe(true);
+  fireEvent.change(search, { target: { value: "synthetic-a" } });
+  expect(screen.getAllByRole("button", { name: "startSession" })).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "startSession" }));
+  expect(screen.getByLabelText("Treatment draft")).toBeTruthy();
+});

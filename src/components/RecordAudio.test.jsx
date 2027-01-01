@@ -281,3 +281,18 @@ it("does not start browser speech recognition until explicitly confirmed and rej
   expect(screen.getByRole("button", { name: "dictationStart" })).toBeTruthy();
   view.unmount();
 });
+
+it("requires confirmation before clearing a draft and keeps the result near the save controls", () => {
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+  render(<RecordAudio selectedPatient={{ idNumber: "synthetic" }} onSaveTranscription={vi.fn()} />);
+  const input = screen.getByLabelText("visitSourceText");
+  fireEvent.change(input, { target: { value: "Synthetic unsaved note" } });
+  const clear = screen.getByRole("button", { name: "clear", exact: true });
+  fireEvent.click(clear);
+  expect(input.value).toBe("Synthetic unsaved note");
+  fireEvent.click(clear);
+  expect(confirm).toHaveBeenCalledWith("visitClearDraftConfirm");
+  expect(input.value).toBe("");
+  expect(screen.getByRole("status").textContent).toBe("recordCleared");
+  expect(screen.getByRole("status").closest(".transcription-block")).toBeTruthy();
+});

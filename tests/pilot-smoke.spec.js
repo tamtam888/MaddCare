@@ -920,3 +920,42 @@ for (const language of ["en", "he"]) {
     await expect(history.locator(".history-item")).toHaveCount(2);
   });
 }
+
+for (const language of ["en", "he"]) {
+  test(`treatment patient selection and note controls fit a narrow phone (${language})`, async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.addInitScript(lang => {
+      localStorage.setItem("mc_logged_in", "1");
+      localStorage.setItem("mc_privacy_confidentiality_accepted_v1", "1");
+      localStorage.setItem("mc_therapistId", "synthetic-owner");
+      localStorage.setItem("mc_role", "therapist");
+      localStorage.setItem("mc_ui_lang", lang);
+      localStorage.setItem("patients", JSON.stringify([
+        { idNumber: "synthetic-long-patient-identifier", firstName: "Synthetic", lastName: "LongName".repeat(5),
+          therapistId: "synthetic-owner", history: [], reports: [], carePlans: [] },
+      ]));
+    }, language);
+    await page.goto(baseURL + "/treatment");
+    const search = page.locator(".treatment-search-input");
+    await expect(search).toHaveCSS("font-size", "16px");
+    await expect(page.locator(".treatment-item-name")).toHaveCSS("white-space", "normal");
+    await search.fill("synthetic-long");
+    const start = page.locator(".treatment-start-btn");
+    let bounds = await start.boundingBox();
+    expect(bounds.height).toBeGreaterThanOrEqual(44);
+    expect(bounds.x + bounds.width).toBeLessThanOrEqual(321);
+    await start.click();
+    const source = page.locator("#record-source-text");
+    await expect(source).toBeVisible();
+    await source.fill("Synthetic unsaved clinical text");
+    page.once("dialog", dialog => dialog.dismiss());
+    await page.locator(".record-clear-btn").first().click();
+    await expect(source).toHaveValue("Synthetic unsaved clinical text");
+    for (const control of await page.locator(".record-controls-row button, .transcription-block .record-footer-buttons button").all()) {
+      bounds = await control.boundingBox();
+      expect(bounds.height).toBeGreaterThanOrEqual(44);
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(321);
+    }
+  });
+}

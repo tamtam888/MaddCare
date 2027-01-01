@@ -101,13 +101,13 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
         </div>
 
         <div className="treatment-search-wrapper">
-          <div className="treatment-search-icon">🔍</div>
+          <div className="treatment-search-icon" aria-hidden="true">🔍</div>
           <input
             className="treatment-search-input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            aria-label={t('treatmentSearchPlaceholder')}
             placeholder={t('treatmentSearchPlaceholder')}
-            autoFocus
           />
         </div>
 
@@ -125,12 +125,12 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
 
                   <div className="treatment-item-text">
                     <div className="treatment-item-name">{name}</div>
-                    <div className="treatment-item-meta">{id ? `ID ${id}` : t('noId')}</div>
+                    <div className="treatment-item-meta">{id ? <>{t('labelId')}: <bdi>{id}</bdi></> : t('noId')}</div>
                   </div>
                 </div>
 
                 <div className="treatment-item-right">
-                  <button type="button" className="treatment-start-btn" onClick={() => openPatient(p)}>
+                  <button type="button" className="treatment-start-btn" disabled={!id} onClick={() => openPatient(p)}>
                     {t('startSession')}
                   </button>
                 </div>
@@ -159,7 +159,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription, onDr
         <div className="treatment-header-text">
           <h1 className="treatment-title">{t('treatmentSession')}</h1>
           <p className="treatment-subtitle">
-            {name}{patientId ? ` · ID ${patientId}` : ""}
+            {name}{patientId && <> · {t('labelId')}: <bdi>{patientId}</bdi></>}
           </p>
           <p className="treatment-hint">
             {t('treatmentHint')}
