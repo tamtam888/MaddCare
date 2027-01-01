@@ -6,13 +6,22 @@ export async function sendAuthenticatedAiRequest(endpoint, options, {
   getSession = () => supabase.auth.getSession(), getIdentity = requireClinicalPilotIdentity,
   getEpoch = currentPilotIdentityEpoch, fetchImpl = globalThis.fetch,
   origin = window.location.origin, allowLoopback = import.meta.env.DEV,
+  trustedOrigin = import.meta.env.VITE_AI_TRUSTED_ORIGIN,
 } = {}) {
   const url = new URL(endpoint, origin);
-  const loopback = allowLoopback && url.protocol === "http:" &&
+  const loopback = allowLoopback && url.protocol === "http:" && url.port === "3001" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if ((!loopback && url.protocol !== "https:") || url.username || url.password || url.search || url.hash ||
       !["/api/ai/improve-visit", "/api/ai/treatment-report"].includes(url.pathname)) {
     throw new Error("Invalid AI service endpoint");
+  }
+  if (!loopback) {
+    let approved;
+    try { approved = new URL(String(trustedOrigin ?? "").trim()); } catch { /* Missing trust config fails closed. */ }
+    if (!approved || approved.protocol !== "https:" || approved.hostname.includes("*") || approved.username || approved.password ||
+        approved.pathname !== "/" || approved.search || approved.hash || approved.origin !== url.origin) {
+      throw new Error("Unapproved AI service origin");
+    }
   }
   const { patientAccessId, ...requestOptions } = options;
   if (typeof patientAccessId !== "string" || !/^[A-Za-z0-9_-]{3,80}$/.test(patientAccessId)) {

@@ -14,7 +14,7 @@ function fixture() {
   const getIdentity = vi.fn(() => ({ userId: session.user.id, role: "therapist" }));
   const getEpoch = vi.fn(() => 1);
   const fetchImpl = vi.fn().mockResolvedValue({ ok: true });
-  const deps = { getSession, getIdentity, getEpoch, fetchImpl, origin: "https://app.example.invalid", allowLoopback: false };
+  const deps = { getSession, getIdentity, getEpoch, fetchImpl, origin: "https://app.example.invalid", allowLoopback: false, trustedOrigin: "https://ai.example.invalid" };
   return { deps, session, getSession, getEpoch, fetchImpl };
 }
 
@@ -76,4 +76,27 @@ it("rejects missing or unsafe patient scope before token lookup", async () => {
   }
   expect(getSession).not.toHaveBeenCalled();
   expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it("never reads a token or sends patient scope to an unapproved HTTPS origin", async () => {
+  const { deps, getSession, fetchImpl } = fixture();
+  for (const [url, approval] of [
+    ["https://other.example.invalid/api/ai/improve-visit", "https://ai.example.invalid"],
+    ["https://ai.example.invalid:8443/api/ai/improve-visit", "https://ai.example.invalid"],
+    [endpoint, null], [endpoint, ""], [endpoint, "https://ai.example.invalid/path"],
+    [endpoint, "https://*.example.invalid"], [endpoint, "https://user@ai.example.invalid"], [endpoint, "https://ai.example.invalid?x=1"],
+    ["https://app.example.invalid/api/ai/treatment-report", "https://ai.example.invalid"],
+  ]) {
+    await expect(sendAuthenticatedAiRequest(url, { body, patientAccessId }, { ...deps, trustedOrigin: approval })).rejects.toThrow("Unapproved AI service origin");
+  }
+  expect(getSession).not.toHaveBeenCalled();
+  expect(fetchImpl).not.toHaveBeenCalled();
+});
+
+it("allows only the exact local development proxy port without approved HTTPS origin", async () => {
+  const { deps, getSession, fetchImpl } = fixture();
+  await expect(sendAuthenticatedAiRequest("http://localhost:3002/api/ai/improve-visit", { body, patientAccessId }, { ...deps, allowLoopback: true })).rejects.toThrow("Invalid AI service endpoint");
+  expect(getSession).not.toHaveBeenCalled();
+  await sendAuthenticatedAiRequest("http://localhost:3001/api/ai/improve-visit", { body, patientAccessId }, { ...deps, allowLoopback: true });
+  expect(fetchImpl).toHaveBeenCalledTimes(1);
 });

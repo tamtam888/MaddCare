@@ -7,6 +7,7 @@ import { prepareReportInput } from "./reportInput.js";
 import { createAiAuthorization, requireAiAuthorization, runRecheckedAi, sendAiAuthorizationFailure } from "./aiAuthorization.js";
 import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI } from "./aiHttpSafety.js";
 import { createAiRateLimiter } from "./aiRateLimit.js";
+import { createAiOriginPolicy, requireAiOrigin } from "./aiOriginPolicy.js";
 
 dotenv.config();
 
@@ -20,9 +21,10 @@ process.on("unhandledRejection", () => {
 const app = express();
 app.disable("x-powered-by");
 
-// CORS: restrict to ALLOWED_ORIGIN in production; open in dev when not set.
-const allowedOrigin = process.env.ALLOWED_ORIGIN || "*";
-app.use(cors({ origin: allowedOrigin }));
+// Explicit browser origins are required unless running deliberate local development.
+const originPolicy = createAiOriginPolicy({ configured: process.env.ALLOWED_ORIGIN,
+  development: process.env.NODE_ENV === "development" });
+app.use(cors({ origin: (origin, callback) => callback(null, originPolicy.allows(origin)) }));
 
 const authorizeAi = createAiAuthorization({
   supabaseUrl: process.env.SUPABASE_URL,
@@ -30,7 +32,7 @@ const authorizeAi = createAiAuthorization({
   requirePatientScope: true,
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
-app.use("/api/ai", requireAiAuthorization(authorizeAi, createAiRateLimiter()));
+app.use("/api/ai", requireAiOrigin(originPolicy), requireAiAuthorization(authorizeAi, createAiRateLimiter()));
 app.use(express.json({ limit: AI_JSON_LIMIT }));
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -249,8 +251,7 @@ const port = Number(process.env.PORT || 3001);
 
 // Bind to 0.0.0.0 so Render (and other cloud hosts) can reach the service.
 app.listen(port, "0.0.0.0", () => {
-  const origin = allowedOrigin === "*" ? "all origins (dev)" : allowedOrigin;
-  console.log(`[server] AI proxy listening on 0.0.0.0:${port} | CORS: ${origin}`);
+  console.log(`[server] AI proxy listening on 0.0.0.0:${port} | origin policy ready: ${originPolicy.ready}`);
   if (!process.env.OPENAI_API_KEY) {
     console.warn("[server] WARNING: OPENAI_API_KEY is not set — AI routes will return errors");
   }
