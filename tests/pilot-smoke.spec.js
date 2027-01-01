@@ -1079,9 +1079,17 @@ for (const language of ["en", "he"]) {
     page.once("dialog", d => d.dismiss());
     await panel.getByRole("button", { name: language === "he" ? "נקה" : "Clear", exact: true }).click();
     await expect(draft).not.toHaveValue("");
-    page.once("dialog", d => d.dismiss());
-    await panel.getByRole("button", { name: language === "he" ? "שלח אימייל" : "Send Email", exact: true }).click();
-    await expect(draft).not.toHaveValue("");
+    const draftBeforeEmail = await draft.inputValue();
+    const dialogPromise = page.waitForEvent("dialog");
+    const clickPromise = panel.getByRole("button", { name: language === "he" ? "פתיחת טיוטת אימייל" : "Open email draft", exact: true }).click();
+    const dialog = await dialogPromise;
+    const message = dialog.message();
+    const type = dialog.type();
+    await dialog.dismiss();
+    await clickPromise;
+    expect(type).toBe("confirm");
+    expect(message).toContain(language === "he" ? "ללא פרטי המטופל" : "without patient details");
+    await expect(draft).toHaveValue(draftBeforeEmail);
   });
 }
 
