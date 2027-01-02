@@ -148,6 +148,48 @@ describe("verified account local storage boundaries", () => {
     expect(click).not.toHaveBeenCalled();
   });
 
+  it("imports clinical data without importing ownership or sharing permissions", async () => {
+    const shared = { ...pA, therapistId: b.therapistId, allowedTherapists: [a.therapistId] };
+    fixture.db.set(cache(a), [shared]);
+    const h = await ready();
+    const notice = vi.spyOn(window, "alert").mockImplementation(() => {});
+    const imported = [
+      { ...pA, therapistId: a.therapistId, allowedTherapists: ["synthetic-extra"], history: [{ id: "synthetic-note" }] },
+      { idNumber: "100000103", firstName: "Synthetic new", therapistId: b.therapistId, allowedTherapists: [b.therapistId] },
+    ];
+    act(() => { h.result.current.handleImportPatients(new File([JSON.stringify(imported)], "synthetic.json")); });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith("Patients imported successfully!"));
+    expect(h.result.current.patients.find(p => p.idNumber === pA.idNumber)).toMatchObject({
+      therapistId: b.therapistId, allowedTherapists: [a.therapistId], history: [{ id: "synthetic-note" }],
+    });
+    expect(h.result.current.patients.find(p => p.idNumber === "100000103")).toMatchObject({
+      therapistId: a.therapistId, allowedTherapists: [],
+    });
+  });
+
+  it("rejects an import colliding with a hidden cached patient without changing either record", async () => {
+    fixture.db.set(cache(a), [pA, pB]);
+    const h = await ready();
+    const notice = vi.spyOn(window, "alert").mockImplementation(() => {});
+    act(() => { h.result.current.handleImportPatients(new File([JSON.stringify([{ ...pB, firstName: "Synthetic changed" }])], "synthetic.json")); });
+    await waitFor(() => expect(notice).toHaveBeenCalledWith("Import failed. Please check the file and try again."));
+    expect(h.result.current.patients.map(p => p.firstName)).toEqual(["Synthetic A"]);
+    expect(fixture.db.get(cache(a)).find(p => p.idNumber === pB.idNumber)).toMatchObject(pB);
+  });
+
+  it("does not import a file whose read completes after account switching", async () => {
+    fixture.db.set(cache(a), [pA]);
+    const h = await ready();
+    let reader;
+    vi.spyOn(FileReader.prototype, "readAsText").mockImplementation(function () { reader = this; });
+    vi.spyOn(FileReader.prototype, "result", "get").mockReturnValue(JSON.stringify([{ ...pA, firstName: "Synthetic changed" }]));
+    act(() => { h.result.current.handleImportPatients(new File(["[]"], "synthetic.json")); });
+    fixture.identity = b;
+    await act(async () => { await reader.onload(); });
+    expect(h.result.current.patients.map(p => p.firstName)).toEqual(["Synthetic A"]);
+    expect(fixture.db.get(cache(a))[0]).toMatchObject(pA);
+  });
+
   it("does not fall back to legacy data after an empty or missing scoped backup", () => {
     localStorage.setItem("patients", JSON.stringify([pB]));
     safeWriteLocalBackup([pA], key(a));

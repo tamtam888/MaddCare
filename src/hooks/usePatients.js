@@ -920,10 +920,37 @@ export function usePatients() {
   };
 
   const handleImportPatients = (file) => {
-    if (!file) return;
+    const sessionIsCurrent = () => activeRef.current && Boolean(journalKey) &&
+      localCacheReady.current && journalReady.current && isPilotLoggedIn() &&
+      patientJournalKey(getCurrentIdentity()) === journalKey;
+    if (!file || !sessionIsCurrent()) return;
+
+    // File content is not an authority for account ownership or sharing.
+    // Preserve the permissions on existing visible records, and assign new
+    // records only to the verified importing therapist. Reject hidden collisions.
+    const saveImportedPatients = (incoming, ...clinicalMaps) => {
+      if (!sessionIsCurrent()) return Promise.resolve(false);
+      const scoped = incoming.map(patient => {
+        const id = trimId(patient.idNumber);
+        const existing = findPatientById(id);
+        if (!id || (!existing && patientIdExists(id)) ||
+            (existing && !filterPatientsByIdentity([existing], identity.therapistId, identity.isAdmin).length)) {
+          throw new Error("Import scope unavailable");
+        }
+        return {
+          ...patient,
+          id: existing?.id || patient.id,
+          therapistId: existing?.therapistId || identity.therapistId,
+          allowedTherapists: existing ? ensureArray(existing.allowedTherapists) : [],
+        };
+      });
+      return updatePatientsWithSave(prev => mergePatients(prev, scoped, ...clinicalMaps),
+        scoped.map(patient => patient.idNumber));
+    };
 
     const reader = new FileReader();
     reader.onload = async () => {
+      if (!sessionIsCurrent()) return;
       try {
         const raw = String(reader.result || "");
         const json = JSON.parse(raw);
@@ -954,10 +981,8 @@ export function usePatients() {
             })
           );
 
-          const saved = await updatePatientsWithSave((prev) => {
-            return mergePatients(prev, prepared);
-          }, prepared.map(p => p.idNumber));
-          if (saved) alert("Patients imported successfully!");
+          const saved = await saveImportedPatients(prepared);
+          if (saved && sessionIsCurrent()) alert("Patients imported successfully!");
           return;
         }
 
@@ -1033,13 +1058,11 @@ export function usePatients() {
           carePlansByIdNumber.set(idNumber, list);
         });
 
-        const saved = await updatePatientsWithSave((prev) => {
-          return mergePatients(prev, importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
-        }, importedPatients.map(p => p.idNumber));
-        if (saved) alert("Patients imported successfully!");
+        const saved = await saveImportedPatients(importedPatients, historyByIdNumber, reportsByIdNumber, carePlansByIdNumber);
+        if (saved && sessionIsCurrent()) alert("Patients imported successfully!");
       } catch {
         console.error("[handleImportPatients] Failed");
-        alert("Import failed. Please check the file and try again.");
+        if (sessionIsCurrent()) alert("Import failed. Please check the file and try again.");
       }
     };
 
