@@ -1,30 +1,63 @@
-import React, { useMemo, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 import { formatDateDMY, formatDateTimeDMY, parseFlexibleDate } from "../utils/dateFormat";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./AttachReports.css";
+import { redactClinicalPayload } from "../../server/aiPrivacy.js";
+import { buildReportMetrics, metricNumber } from "../../server/reportMetrics.js";
+import { fetchReviewedAi } from "../lib/aiRequest.js";
+import { currentPilotIdentityEpoch } from "../lib/pilotSession.js";
+import { createLocalReportPrintFrame } from "../utils/localReportPrint.js";
+import { openReportEmailDraft } from "../utils/reportEmailDraft.js";
 
-function AttachReports({
+function AttachReports(props) {
+  // A draft, local patient header and pending AI request belong to one patient.
+  const scope = String(props.patientId ?? props.patient?.idNumber ?? props.patient?.id ?? "").trim();
+  return <PatientScopedReports key={scope} {...props} />;
+}
+
+function PatientScopedReports({
   patient,
   patientId,
-  existingReports,
-  onAddReport,
-  onDeleteReport,
   selectedEntries,
   onClearSelected,
   onSaveReportEntry,
   totalHistoryCount,
 }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const he = lang === "he";
+  const [exportError, setExportError] = useState("");
+  const exportRevision = useRef(0);
+  const exporting = useRef(false);
+  const printFrame = useRef(null);
   const [aiError, setAiError] = useState("");
   const [isGenerating, setIsGenerating] = useState(false);
+  const [aiPreview, setAiPreview] = useState(null);
+  const activeRequest = useRef(null);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      activeRequest.current?.abort();
+    };
+  }, []);
 
   const [patientHeader, setPatientHeader] = useState("");
   const [reportText, setReportText] = useState("");
   const [kpi, setKpi] = useState(null);
+  const [reportReview, setReportReview] = useState(null);
+  const [reportApproved, setReportApproved] = useState(false);
+  const [pendingReport, setPendingReport] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveMessage, setSaveMessage] = useState("");
+  const savingRef = useRef(false);
 
   const selected = Array.isArray(selectedEntries) ? selectedEntries : [];
   const selectedCount = selected.length;
+  const selectionKey = JSON.stringify(selected.map(e => e?.id ?? null));
+  const latestSelection = useRef(selectionKey);
+  useLayoutEffect(() => { latestSelection.current = selectionKey; }, [selectionKey]);
 
   const safePatientName = useMemo(() => {
     const first = String(patient?.firstName || "").trim();
@@ -36,16 +69,27 @@ function AttachReports({
   const canUseReport = Boolean(String(reportText || "").trim());
 
   const clearAll = () => {
+    setExportError("");
     setPatientHeader("");
     setReportText("");
     setKpi(null);
+    setReportReview(null);
+    setReportApproved(false);
+    setSaveMessage("");
     setAiError("");
+    setAiPreview(null);
   };
 
   const clearReportOnly = () => {
+    if (canUseReport && !window.confirm(he ? "לנקות את טיוטת הדוח? תוכן שלא נשמר יאבד." : "Clear the report draft? Unsaved content will be lost.")) return;
+    setExportError("");
     setReportText("");
     setKpi(null);
+    setReportReview(null);
+    setReportApproved(false);
+    setSaveMessage("");
     setAiError("");
+    setAiPreview(null);
   };
 
   const formatDobDMY = (raw) => {
@@ -75,12 +119,13 @@ function AttachReports({
     lines.push("Reporting Period: ________________________");
 
     setPatientHeader(lines.join("\n"));
+    setReportApproved(false);
   };
 
   const toDeidentifiedVisit = (entry, index) => {
     const type = String(entry?.type || "other").toLowerCase();
-    const dateIso = entry?.date ? new Date(entry.date).toISOString() : "";
-    const date = dateIso ? dateIso.slice(0, 10) : "";
+    // Exact calendar dates are not needed for the external report; visit order is retained.
+    const date = "";
     const title = String(entry?.title || "").slice(0, 160);
 
     const raw = String(entry?.summary || "");
@@ -138,43 +183,97 @@ function AttachReports({
     return hasAny ? { goals, exercises } : null;
   };
 
+  const outgoingPayload = redactClinicalPayload({
+      visits: selected.map((e, i) => toDeidentifiedVisit(e, i)),
+      carePlan: extractCarePlanContext(patient),
+      totalHistoryCount: metricNumber(totalHistoryCount),
+    }, { ...patient, patientId });
+  // Include local visit identity as well as the exact redacted request body.
+  // This context is never sent to the AI service.
+  const reviewContext = JSON.stringify([selected.map(e => [e?.id ?? null, e?.date ?? null,
+    e?.type ?? null, e?.title ?? null, e?.summary ?? null]), outgoingPayload]);
+  const previewIsCurrent = aiPreview?.context === reviewContext;
+  const [observedReviewContext, setObservedReviewContext] = useState(reviewContext);
+  // A source change invalidates approval even if the therapist switches back
+  // to the original selection. Preserve the draft for manual comparison.
+  if (observedReviewContext !== reviewContext) {
+    setObservedReviewContext(reviewContext);
+    setReportApproved(false);
+  }
+  const sourceIsCurrent = reportReview?.context === reviewContext &&
+    reportReview?.accountEpoch === currentPilotIdentityEpoch();
+  const canFinalizeReport = canUseReport && !isGenerating && !pendingReport && !isSaving &&
+    (!reportReview || (sourceIsCurrent && reportApproved));
+  const canFinalizeNow = () => canFinalizeReport &&
+    (!reportReview || reportReview.accountEpoch === currentPilotIdentityEpoch());
+  const canSaveReport = !isSaving && (pendingReport
+    ? pendingReport.epoch === currentPilotIdentityEpoch() : canFinalizeReport);
+  // A previous export must not complete after content, source or approval changes.
+  useLayoutEffect(() => {
+    exportRevision.current += 1;
+    return () => { printFrame.current?.dispose(); printFrame.current = null; };
+  }, [reportText, patientHeader, reviewContext, reportApproved, canFinalizeReport]);
+
+  useLayoutEffect(() => {
+    return () => activeRequest.current?.abort();
+  }, [reviewContext]);
+
+  const handlePrepareAiReport = () => {
+    if (selectedCount === 0 || isGenerating || pendingReport) return;
+    setAiError("");
+    setAiPreview({ context: reviewContext, payload: outgoingPayload });
+  };
+
   const handleGenerateAiReport = async () => {
-    if (selectedCount === 0) return;
+    if (selectedCount === 0 || !previewIsCurrent || activeRequest.current || pendingReport) return;
+    if (canUseReport && !window.confirm(he ? "יצירת דוח חדש תחליף את הטיוטה הקיימת אם תצליח. להמשיך?" : "A successful new report will replace the existing draft. Continue?")) return;
+    const outgoing = aiPreview.payload;
+    const controller = new AbortController();
+    const accountEpoch = currentPilotIdentityEpoch();
+    activeRequest.current = controller;
+    setAiPreview(null);
 
     setIsGenerating(true);
     setAiError("");
 
     try {
-      const visits = selected.map((e, i) => toDeidentifiedVisit(e, i));
-      const carePlan = extractCarePlanContext(patient);
-
-      const res = await fetch("/api/ai/treatment-report", {
+      const baseUrl = String(import.meta.env.VITE_AI_SERVER_URL || "").trim().replace(/\/$/, "");
+      const res = await fetchReviewedAi(`${baseUrl}/api/ai/treatment-report`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          visits,
-          carePlan,
-          totalHistoryCount: Number(totalHistoryCount || 0),
-        }),
+        body: JSON.stringify(outgoing),
+        patientAccessId: String(patientId || patient?.idNumber || "").trim(),
+        signal: controller.signal,
       });
 
       if (!res.ok) {
-        const text = await res.text().catch(() => "");
-        throw new Error(text || "AI request failed");
+        throw new Error("AI request failed");
       }
 
       const data = await res.json().catch(() => ({}));
       const nextReportText = String(data?.reportText || data?.text || data?.markdown || "").trim();
-      const nextKpi = data?.kpi && typeof data.kpi === "object" ? data.kpi : null;
+      // Do not trust model-generated KPI values, including from older servers.
+      const nextKpi = buildReportMetrics(outgoing);
 
+      if (controller.signal.aborted || !mounted.current || currentPilotIdentityEpoch() !== accountEpoch) return;
       if (!nextReportText) throw new Error("Empty AI response");
 
       setReportText(nextReportText);
       setKpi(nextKpi);
+      setReportReview({ context: reviewContext, payload: outgoing, accountEpoch });
+      setReportApproved(false);
     } catch {
-      setAiError("Failed to generate AI report. Check server logs and API key.");
+      if (mounted.current && !controller.signal.aborted) {
+        setAiError(he ? "לא ניתן ליצור דוח AI כרגע. הטיוטה הקיימת נשמרה במסך." : "Could not generate an AI report. The existing draft remains in the editor.");
+      }
     } finally {
-      setIsGenerating(false);
+      if (activeRequest.current === controller) {
+        activeRequest.current = null;
+        if (mounted.current) {
+          setIsGenerating(false);
+          if (controller.signal.aborted) setAiError(t('reportReviewChanged'));
+        }
+      }
     }
   };
 
@@ -227,19 +326,19 @@ function AttachReports({
     const rp = String(k.reportingPeriod || "").trim();
     if (rp) lines.push(`Reporting Period: ${rp}`);
 
-    const ss = Number.isFinite(Number(k.sessionsSelected)) ? Number(k.sessionsSelected) : null;
-    const st = Number.isFinite(Number(k.sessionsTotal)) ? Number(k.sessionsTotal) : null;
-    if (ss !== null && st !== null) lines.push(`Sessions: ${ss} / ${st}`);
-    else if (ss !== null) lines.push(`Sessions Selected: ${ss}`);
+    const ss = metricNumber(k.sessionsSelected);
+    const st = metricNumber(k.sessionsTotal);
+    if (ss !== null && st !== null) lines.push(`Selected records: ${ss} / ${st}`);
+    else if (ss !== null) lines.push(`Selected records: ${ss}`);
 
     const g = k.goals && typeof k.goals === "object" ? k.goals : null;
     if (g) {
-      const total = Number.isFinite(Number(g.total)) ? Number(g.total) : null;
-      const achieved = Number.isFinite(Number(g.achieved)) ? Number(g.achieved) : null;
-      const inProgress = Number.isFinite(Number(g.inProgress)) ? Number(g.inProgress) : null;
-      const notAchieved = Number.isFinite(Number(g.notAchieved)) ? Number(g.notAchieved) : null;
+      const total = metricNumber(g.total);
+      const achieved = metricNumber(g.achieved);
+      const inProgress = metricNumber(g.inProgress);
+      const notAchieved = metricNumber(g.notAchieved);
 
-      if (total !== null) lines.push(`Goals: ${total}`);
+      if (total !== null) lines.push(`Care-plan goals included: ${total}`);
       if (achieved !== null || inProgress !== null || notAchieved !== null) {
         const parts = [];
         if (achieved !== null) parts.push(`Achieved: ${achieved}`);
@@ -247,9 +346,14 @@ function AttachReports({
         if (notAchieved !== null) parts.push(`Not achieved: ${notAchieved}`);
         if (parts.length) lines.push(parts.join(" | "));
       }
+      const otherStatuses = [];
+      if (metricNumber(g.planned) !== null) otherStatuses.push(`Planned: ${g.planned}`);
+      if (metricNumber(g.onHold) !== null) otherStatuses.push(`On hold: ${g.onHold}`);
+      if (metricNumber(g.unspecified) !== null) otherStatuses.push(`Unspecified: ${g.unspecified}`);
+      if (otherStatuses.length) lines.push(otherStatuses.join(" | "));
     }
 
-    const fps = Number.isFinite(Number(k.functionalProgressScore)) ? Number(k.functionalProgressScore) : null;
+    const fps = metricNumber(k.functionalProgressScore);
     if (fps !== null) lines.push(`Functional progress: ${fps} / 10`);
 
     const trend = String(k.overallTrend || "").trim();
@@ -291,7 +395,43 @@ function AttachReports({
     page.drawText(valueText, { x, y: y - 12, size: valueSize, font });
   }
 
+  const handlePrintReport = () => {
+    if (!canFinalizeNow()) return;
+    setExportError("");
+    printFrame.current?.dispose();
+    printFrame.current = null;
+    try {
+      const frame = createLocalReportPrintFrame(document, {
+        lang, date: formatDateTimeDMY(new Date()), header: patientHeader,
+        metrics: kpiLines(kpi), report: reportText,
+      });
+      printFrame.current = frame;
+      frame.print();
+    } catch {
+      printFrame.current?.dispose();
+      printFrame.current = null;
+      setExportError(he ? "לא ניתן לפתוח את אפשרות ההדפסה במכשיר זה. הטיוטה נשארה במסך." : "Printing could not be opened on this device. Your draft remains in the editor.");
+    }
+  };
+
   const handleDownloadPdf = async () => {
+    if (!canFinalizeNow() || exporting.current) return;
+    const revision = exportRevision.current;
+    const epoch = currentPilotIdentityEpoch();
+    exporting.current = true;
+    setExportError("");
+    try {
+      await buildAndDownloadPdf(revision, epoch);
+    } catch {
+      if (mounted.current && epoch === currentPilotIdentityEpoch() && revision === exportRevision.current) {
+        setExportError(he ? "לא ניתן להוריד PDF ישירות. נסו הדפסה / שמירה ל-PDF לתמיכה בעברית. הטיוטה נשארה במסך." : "Direct PDF export failed. Try Print / Save PDF for multilingual text. Your draft remains in the editor.");
+      }
+    } finally {
+      exporting.current = false;
+    }
+  };
+
+  const buildAndDownloadPdf = async (revision, exportEpoch) => {
     const content = String(reportText || "").trim();
     if (!content) return;
 
@@ -359,15 +499,15 @@ function AttachReports({
         y = drawLine(line, y, 10);
       }
 
-      const ss = Number.isFinite(Number(kpi?.sessionsSelected)) ? Number(kpi.sessionsSelected) : null;
-      const st = Number.isFinite(Number(kpi?.sessionsTotal)) ? Number(kpi.sessionsTotal) : null;
+      const ss = metricNumber(kpi?.sessionsSelected);
+      const st = metricNumber(kpi?.sessionsTotal);
 
-      const fps = Number.isFinite(Number(kpi?.functionalProgressScore)) ? Number(kpi.functionalProgressScore) : null;
+      const fps = metricNumber(kpi?.functionalProgressScore);
 
       const chartWidth = Math.min(340, maxWidth);
       const chartHeight = 12;
 
-      if (ss !== null && st !== null) {
+      if (ss !== null && st !== null && st > 0) {
         y = ensureSpace(y);
         y -= 10;
         drawBarChart(page, {
@@ -377,7 +517,7 @@ function AttachReports({
           height: chartHeight,
           value: ss,
           max: st,
-          labelLeft: "Sessions completion",
+          labelLeft: "Records included",
           labelRight: "",
           font,
         });
@@ -415,67 +555,62 @@ function AttachReports({
     }
 
     const bytes = await pdfDoc.save();
+    if (!mounted.current || currentPilotIdentityEpoch() !== exportEpoch || exportRevision.current !== revision) return;
     const blob = new Blob([bytes], { type: "application/pdf" });
     downloadBlob(blob, "treatment-report.pdf");
   };
 
   const handleSendEmail = () => {
-    const subject = encodeURIComponent("Treatment Report");
-    const bodyParts = [];
-
-    bodyParts.push("PATIENT DETAILS (local / paste):");
-    const headerText = String(patientHeader || "").trim();
-    if (headerText) bodyParts.push(headerText);
-    else {
-      bodyParts.push("Patient Name: ______________________________");
-      bodyParts.push("Patient ID: _________________________________");
-      bodyParts.push("DOB: _______________________________________");
-      bodyParts.push("Therapist: __________________________________");
-      bodyParts.push("Reporting Period: ___________________________");
-    }
-
-    const lines = kpiLines(kpi);
-    if (lines.length) {
-      bodyParts.push("");
-      bodyParts.push("DASHBOARD:");
-      bodyParts.push(...lines);
-    }
-
-    bodyParts.push("");
-    bodyParts.push("CLINICAL REPORT:");
-    bodyParts.push("");
-    const content = String(reportText || "").trim();
-    if (content) bodyParts.push(content);
-
-    const body = encodeURIComponent(bodyParts.join("\n"));
-    window.location.href = `mailto:?subject=${subject}&body=${body}`;
+    if (!canFinalizeNow()) return;
+    const epoch = currentPilotIdentityEpoch();
+    if (!window.confirm(he ? "ייפתח אימייל ריק ללא פרטי המטופל. אם נדרש לשתף את הדוח, שמרו אותו כ-PDF וצרפו אותו רק בערוץ מאובטח ומאושר לאחר בדיקת הנמען. להמשיך?" : "An empty email draft will open without patient details. To share the report, save it as a PDF and attach it only through an approved secure channel after verifying the recipient. Continue?")) return;
+    if (!mounted.current || currentPilotIdentityEpoch() !== epoch || !canFinalizeNow()) return;
+    openReportEmailDraft();
   };
 
-  const handleSaveToPatient = () => {
-    const content = String(reportText || "").trim();
-    if (!content) return;
-
-    const entry = {
-      id: crypto?.randomUUID?.() ?? `r_${Date.now()}_${Math.random().toString(16).slice(2)}`,
-      type: "report",
-      date: new Date().toISOString(),
-      title: "Treatment report",
-      summary: content,
-      kpi: kpi && typeof kpi === "object" ? kpi : null,
-      audioUrl: "",
-      audioData: null,
-      audioId: "",
+  const handleSaveToPatient = async () => {
+    if (savingRef.current || typeof onSaveReportEntry !== "function") return;
+    if (!pendingReport && !canFinalizeNow()) return;
+    const epoch = currentPilotIdentityEpoch();
+    if (pendingReport && pendingReport.epoch !== epoch) return;
+    // Retry the exact approved entry, not a second report or edited draft.
+    const submission = pendingReport || {
+      epoch, selectionKey,
+      entry: {
+        id: crypto?.randomUUID?.() ?? `r_${Date.now()}_${Math.random().toString(16).slice(2)}`,
+        type: "report",
+        date: new Date().toISOString(),
+        title: "Treatment report",
+        summary: String(reportText || "").trim(),
+        kpi: kpi && typeof kpi === "object" ? kpi : null,
+        audioUrl: "",
+        audioData: null,
+        audioId: "",
+      },
     };
-
-    if (typeof onSaveReportEntry === "function") {
-      onSaveReportEntry(entry);
+    if (!submission.entry.summary) return;
+    savingRef.current = true;
+    setPendingReport(submission);
+    setIsSaving(true);
+    setSaveMessage("");
+    try {
+      const saved = await onSaveReportEntry(submission.entry);
+      if (!mounted.current || currentPilotIdentityEpoch() !== epoch) return;
+      if (saved !== true) {
+        setSaveMessage(t('reportSaveFailed'));
+        return;
+      }
+      setPendingReport(null);
+      clearAll();
+      // Do not clear a new selection made while the save was pending.
+      if (latestSelection.current === submission.selectionKey) onClearSelected?.();
+      setSaveMessage(t('reportSavedLocally'));
+    } catch {
+      if (mounted.current && currentPilotIdentityEpoch() === epoch) setSaveMessage(t('reportSaveFailed'));
+    } finally {
+      savingRef.current = false;
+      if (mounted.current && currentPilotIdentityEpoch() === epoch) setIsSaving(false);
     }
-
-    if (typeof onClearSelected === "function") {
-      onClearSelected();
-    }
-
-    clearAll();
   };
 
   return (
@@ -484,7 +619,7 @@ function AttachReports({
         <div className="reports-top-left">
           <div className="reports-kicker">{t('reportInsertPatientDetails')}</div>
           <div className="reports-actions-row">
-            <button type="button" className="reports-pill" onClick={fillPatientDetailsLocal}>
+            <button type="button" className="reports-pill" onClick={fillPatientDetailsLocal} disabled={Boolean(pendingReport)}>
               {t('reportFillPatientDetails')}
             </button>
           </div>
@@ -494,8 +629,11 @@ function AttachReports({
       <textarea
         className="reports-textarea reports-textarea-patient"
         value={patientHeader}
-        onChange={(e) => setPatientHeader(e.target.value)}
-        placeholder={`Example:\nPatient Name: ${safePatientName}\nPatient ID: ${String(patientId || "")}\nDOB: ${formatDateDMY(new Date())}\nTherapist: ...\nReporting Period: ...`}
+        disabled={Boolean(pendingReport)}
+        onChange={(e) => { setPatientHeader(e.target.value); setReportApproved(false); }}
+        aria-label={t("reportInsertPatientDetails")}
+        dir="auto"
+        placeholder={he ? "שם המטופל / מזהה / תאריך לידה / מטפל / תקופת הדיווח" : "Patient name / ID / date of birth / therapist / reporting period"}
       />
 
       <div className="reports-divider" />
@@ -506,45 +644,90 @@ function AttachReports({
       <button
         type="button"
         className="reports-pill"
-        onClick={handleGenerateAiReport}
-        disabled={selectedCount === 0 || isGenerating}
+        onClick={handlePrepareAiReport}
+        disabled={selectedCount === 0 || isGenerating || previewIsCurrent || Boolean(pendingReport)}
         title={selectedCount === 0 ? t('reportSelectVisitsFirst') : t('reportGenerateFromSelected')}
       >
         {isGenerating ? t('reportGenerating') : t('reportGenerateWithCount').replace('{{count}}', selectedCount)}
       </button>
 
-      <textarea
-        className="reports-textarea reports-textarea-report"
-        value={reportText}
-        onChange={(e) => setReportText(e.target.value)}
-        placeholder={t('reportPlaceholder')}
-      />
+      {aiPreview && !previewIsCurrent && (
+        <p role="status">{t('reportReviewChanged')}</p>
+      )}
+      {previewIsCurrent && (
+        <div className="reports-actions-row">
+          <label htmlFor="report-ai-privacy-preview">{t('aiOutgoingPreview')}</label>
+          <textarea id="report-ai-privacy-preview" className="reports-textarea reports-json-preview" dir="ltr"
+            readOnly value={JSON.stringify(aiPreview.payload, null, 2)} />
+          <p>{t('aiOutgoingReview')}</p>
+          <button type="button" className="reports-pill" onClick={handleGenerateAiReport}>{t('aiSendReviewed')}</button>
+          <button type="button" className="reports-pill" onClick={() => setAiPreview(null)}>{t('aiCancelSend')}</button>
+        </div>
+      )}
 
+      <div className={reportReview ? "reports-review-grid" : undefined}>
+        {reportReview && (
+          <div className="reports-review-source">
+            <label htmlFor="report-ai-source">{t('reportAiSource')}</label>
+            <textarea id="report-ai-source" className="reports-textarea reports-textarea-report reports-json-preview" dir="ltr"
+              readOnly value={JSON.stringify(reportReview.payload, null, 2)} />
+          </div>
+        )}
+        <div className="reports-review-draft">
+          {reportReview && <label htmlFor="report-ai-draft">{t('reportAiDraft')}</label>}
+          <textarea
+            id="report-ai-draft"
+            aria-label={reportReview ? t("reportAiDraft") : t("reportPlaceholder")}
+            dir="auto"
+            className="reports-textarea reports-textarea-report"
+            value={reportText}
+            disabled={isGenerating || Boolean(pendingReport)}
+            onChange={(e) => { setReportText(e.target.value); setReportApproved(false); }}
+            placeholder={t('reportPlaceholder')}
+          />
+        </div>
+      </div>
+
+      {reportReview && (
+        <div className="reports-review-approval">
+          <p>{t('reportAiReviewInstructions')}</p>
+          {!sourceIsCurrent && <p role="status">{t('reportAiSourceStale')}</p>}
+          <label>
+            <input type="checkbox" checked={sourceIsCurrent && reportApproved}
+              disabled={!sourceIsCurrent || !canUseReport || isGenerating || Boolean(pendingReport)}
+              onChange={(e) => setReportApproved(e.target.checked)} />
+            <span>{t('reportAiApprove')}</span>
+          </label>
+        </div>
+      )}
+
+      {saveMessage && <p role="status">{saveMessage}</p>}
+      {exportError && <p role="alert" className="reports-error">{exportError}</p>}
+      {aiError && <p role="alert" className="reports-error">{aiError}</p>}
       <div className="reports-actions-bottom">
-        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canUseReport}>
-          {t('reportSaveToPatient')}
+        <button type="button" className="reports-pill" onClick={handleSaveToPatient} disabled={!canSaveReport}>
+          {t(isSaving ? 'reportSaving' : pendingReport ? 'reportRetrySave' : 'reportSaveToPatient')}
         </button>
-        <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canUseReport}>
+        <button type="button" className="reports-pill" onClick={handlePrintReport} disabled={!canFinalizeReport}>
+          {he ? "הדפסה / שמירה ל-PDF" : "Print / Save PDF"}
+        </button>
+        <button type="button" className="reports-pill" onClick={handleDownloadPdf} disabled={!canFinalizeReport}>
           {t('reportDownloadPdf')}
         </button>
-        <button type="button" className="reports-pill" onClick={handleSendEmail} disabled={!canUseReport}>
+        <button type="button" className="reports-pill" onClick={handleSendEmail} disabled={!canFinalizeReport}>
           {t('reportSendEmail')}
         </button>
         <button
           type="button"
           className="reports-pill reports-pill-muted"
           onClick={clearReportOnly}
-          disabled={!canUseReport}
+          disabled={!canUseReport || isGenerating || Boolean(pendingReport)}
         >
           {t('clear')}
         </button>
       </div>
 
-      {aiError && (
-        <div className="reports-errors">
-          <div className="reports-error">{aiError}</div>
-        </div>
-      )}
+
     </div>
   );
 }

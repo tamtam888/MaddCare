@@ -27,15 +27,20 @@ const emptyDraft = {
 };
 
 export default function CarePlanExercises({ value = [], onChange }) {
-  const { t } = useLanguage();
+  const { t, lang } = useLanguage();
+  const he = lang === "he";
+  const [error, setError] = useState("");
+  const [original, setOriginal] = useState(null);
   const [isOpen, setIsOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(emptyDraft);
 
-  const isEditing = Boolean(editingId);
+  const isEditing = editingId !== null;
+  const hasUniqueId = id => (typeof id === "string" && id.trim() !== "" || typeof id === "number" && Number.isFinite(id)) && (value || []).filter(x => x?.id === id).length === 1;
+  const dateInput = value => formatDateDMY(value) ? toISODateInput(value) : "";
 
   const sorted = useMemo(() => {
-    const arr = Array.isArray(value) ? value : [];
+    const arr = Array.isArray(value) ? value.filter(Boolean) : [];
     return [...arr].sort((a, b) => {
       const as = String(a?.startDate || "");
       const bs = String(b?.startDate || "");
@@ -44,12 +49,17 @@ export default function CarePlanExercises({ value = [], onChange }) {
   }, [value]);
 
   function openAdd() {
+    setError("");
+    setOriginal(null);
     setEditingId(null);
     setDraft(emptyDraft);
     setIsOpen(true);
   }
 
   function openEdit(ex) {
+    if (!hasUniqueId(ex.id)) return;
+    setError("");
+    setOriginal({ snapshot: JSON.stringify(ex), record: { ...ex } });
     setEditingId(ex.id);
     setDraft({
       name: ex.name || "",
@@ -58,36 +68,54 @@ export default function CarePlanExercises({ value = [], onChange }) {
       sets: ex.sets ?? "",
       reps: ex.reps ?? "",
       durationMin: ex.durationMin ?? "",
-      startDate: ex.startDate ? toISODateInput(ex.startDate) : "",
-      endDate: ex.endDate ? toISODateInput(ex.endDate) : "",
+      startDate: dateInput(ex.startDate),
+      endDate: dateInput(ex.endDate),
     });
     setIsOpen(true);
   }
 
   function close() {
+    setError("");
+    setOriginal(null);
     setIsOpen(false);
     setEditingId(null);
     setDraft(emptyDraft);
   }
 
-  function remove(id) {
+  function remove(ex) {
+    const id = ex.id;
+    if (!hasUniqueId(id)) return;
+    if (!window.confirm(he ? `למחוק את התרגיל ${ex.name}?` : `Delete exercise ${ex.name}?`)) return;
     const next = (value || []).filter((x) => x?.id !== id);
     onChange(next);
   }
 
   function validate(d) {
-    if (!String(d.name || "").trim()) return "Exercise name is required.";
-    if (!String(d.frequency || "").trim()) return "Frequency is required.";
+    if (!String(d.name || "").trim()) return he ? "יש להזין שם תרגיל." : "Exercise name is required.";
+    if (!String(d.frequency || "").trim()) return he ? "יש להזין תדירות." : "Frequency is required.";
+    for (const field of ["sets", "reps", "durationMin"]) {
+      const raw = String(d[field] ?? "").trim();
+      if (raw && (!Number.isFinite(Number(raw)) || Number(raw) < 0)) {
+        return he ? "יש להזין ערכים מספריים שאינם שליליים." : "Enter non-negative numeric values.";
+      }
+    }
+    if (d.startDate && d.endDate && d.endDate < d.startDate) {
+      return he ? "תאריך הסיום אינו יכול להיות לפני תאריך ההתחלה." : "End date cannot precede start date.";
+    }
     return null;
   }
 
   function save() {
     const err = validate(draft);
     if (err) {
-      alert(err);
+      setError(err);
       return;
     }
 
+    const savedDate = field => {
+      if (original && draft[field] === dateInput(original.record[field])) return original.record[field];
+      return draft[field] ? fromISODateInput(draft[field]) : undefined;
+    };
     const payload = {
       name: String(draft.name || "").trim(),
       instructions: String(draft.instructions || ""),
@@ -95,11 +123,16 @@ export default function CarePlanExercises({ value = [], onChange }) {
       sets: toNumberOrUndefined(draft.sets),
       reps: toNumberOrUndefined(draft.reps),
       durationMin: toNumberOrUndefined(draft.durationMin),
-      startDate: draft.startDate ? fromISODateInput(draft.startDate) : undefined,
-      endDate: draft.endDate ? fromISODateInput(draft.endDate) : undefined,
+      startDate: savedDate("startDate"),
+      endDate: savedDate("endDate"),
     };
 
     if (isEditing) {
+      const current = (value || []).find(x => x?.id === editingId);
+      if (!hasUniqueId(editingId) || JSON.stringify(current) !== original?.snapshot) {
+        setError(he ? "התרגיל השתנה בזמן העריכה. השינויים לא נשמרו. פתחו אותו מחדש לבדיקה." : "The exercise changed while editing. Your changes were not saved. Reopen it to review.");
+        return;
+      }
       const next = (value || []).map((x) => (x?.id === editingId ? { ...x, ...payload } : x));
       onChange(next);
       close();
@@ -131,13 +164,13 @@ export default function CarePlanExercises({ value = [], onChange }) {
         <div className="careplan-empty">{t('noExercisesYet')}</div>
       ) : (
         <div className="careplan-exercises-list">
-          {sorted.map((ex) => {
+          {sorted.map((ex, index) => {
             const start = ex.startDate ? formatDateDMY(ex.startDate) : "";
             const end = ex.endDate ? formatDateDMY(ex.endDate) : "";
             const range = start || end ? `${start || "—"} → ${end || "—"}` : "";
 
             return (
-              <div className="careplan-exercise-item" key={ex.id}>
+              <div className="careplan-exercise-item" key={hasUniqueId(ex.id) ? `id:${ex.id}:${typeof ex.id}` : `legacy:${index}`}>
                 <div className="careplan-exercise-main">
                   <div className="careplan-exercise-name">{ex.name}</div>
 
@@ -146,7 +179,7 @@ export default function CarePlanExercises({ value = [], onChange }) {
                     {typeof ex.sets === "number" && <span className="careplan-pill">{t('exerciseSets') + ': ' + ex.sets}</span>}
                     {typeof ex.reps === "number" && <span className="careplan-pill">{t('exerciseReps') + ': ' + ex.reps}</span>}
                     {typeof ex.durationMin === "number" && (
-                      <span className="careplan-pill">{t('exerciseDuration') + ': ' + ex.durationMin}</span>
+                      <span className="careplan-pill">{t('exerciseDuration') + ': ' + ex.durationMin + (he ? ' דקות' : ' min')}</span>
                     )}
                     {range && (
                       <span className="careplan-pill">
@@ -159,13 +192,14 @@ export default function CarePlanExercises({ value = [], onChange }) {
                 </div>
 
                 <div className="careplan-exercise-actions">
-                  <button type="button" className="careplan-action-btn" onClick={() => openEdit(ex)}>
+                  <button type="button" className="careplan-action-btn" disabled={!hasUniqueId(ex.id)} onClick={() => openEdit(ex)}>
                     {t('edit')}
                   </button>
                   <button
                     type="button"
                     className="careplan-action-btn careplan-action-danger"
-                    onClick={() => remove(ex.id)}
+                    disabled={!hasUniqueId(ex.id)}
+                    onClick={() => remove(ex)}
                   >
                     {t('delete')}
                   </button>
@@ -177,13 +211,11 @@ export default function CarePlanExercises({ value = [], onChange }) {
       )}
 
       {isOpen ? (
-        <div className="careplan-modal-overlay" role="dialog" aria-modal="true" onMouseDown={(e) => {
-          if (e.target === e.currentTarget) close();
-        }}>
+        <div className="careplan-modal-overlay" role="dialog" aria-modal="true" aria-label={isEditing ? t("editExercise") : t("addExercise")}>
           <div className="careplan-modal">
             <div className="careplan-modal-header">
               <div className="careplan-modal-title">{isEditing ? t('editExercise') : t('addExercise')}</div>
-              <button type="button" className="careplan-modal-close" onClick={close}>
+              <button type="button" className="careplan-modal-close" aria-label={t("close")} onClick={close}>
                 ✕
               </button>
             </div>
@@ -196,6 +228,7 @@ export default function CarePlanExercises({ value = [], onChange }) {
                   value={draft.name}
                   onChange={(e) => setDraft((d) => ({ ...d, name: e.target.value }))}
                   placeholder={t('exerciseNamePlaceholder')}
+                  aria-required="true"
                 />
               </label>
 
@@ -205,7 +238,8 @@ export default function CarePlanExercises({ value = [], onChange }) {
                   className="inline-input"
                   value={draft.frequency}
                   onChange={(e) => setDraft((d) => ({ ...d, frequency: e.target.value }))}
-                  placeholder='e.g. "3x/week"'
+                  placeholder={he ? "לדוגמה, 3 פעמים בשבוע" : "e.g. 3x/week"}
+                  aria-required="true"
                 />
               </label>
 
@@ -228,7 +262,8 @@ export default function CarePlanExercises({ value = [], onChange }) {
                     inputMode="numeric"
                     value={draft.sets}
                     onChange={(e) => setDraft((d) => ({ ...d, sets: e.target.value }))}
-                    placeholder="e.g. 3"
+                    placeholder="3"
+                    dir="ltr"
                   />
                 </label>
 
@@ -239,18 +274,20 @@ export default function CarePlanExercises({ value = [], onChange }) {
                     inputMode="numeric"
                     value={draft.reps}
                     onChange={(e) => setDraft((d) => ({ ...d, reps: e.target.value }))}
-                    placeholder="e.g. 10"
+                    placeholder="10"
+                    dir="ltr"
                   />
                 </label>
 
                 <label className="careplan-field">
-                  <span className="careplan-label">{t('exerciseDuration')}</span>
+                  <span className="careplan-label">{t('exerciseDuration') + (he ? ' (דקות)' : ' (minutes)')}</span>
                   <input
                     className="inline-input"
-                    inputMode="numeric"
+                    inputMode="decimal"
                     value={draft.durationMin}
                     onChange={(e) => setDraft((d) => ({ ...d, durationMin: e.target.value }))}
-                    placeholder="e.g. 20"
+                    placeholder="20"
+                    dir="ltr"
                   />
                 </label>
               </div>
@@ -277,6 +314,7 @@ export default function CarePlanExercises({ value = [], onChange }) {
                 </label>
               </div>
 
+              {error && <p role="alert" className="careplan-exercise-error">{error}</p>}
               <div className="careplan-form-actions">
                 <button type="button" className="header-chip-btn" onClick={close}>
                   {t('cancel')}

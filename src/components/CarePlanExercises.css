@@ -178,3 +178,21 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Preserve readable instructions and reachable controls on narrow devices. */
+.careplan-exercises, .careplan-exercise-item, .careplan-field { min-width: 0; }
+.careplan-exercise-name, .careplan-exercise-instructions, .careplan-pill { overflow-wrap: anywhere; }
+.careplan-modal-overlay { box-sizing: border-box; overflow-y: auto; }
+.careplan-modal { box-sizing: border-box; max-height: calc(100dvh - 32px); overflow-y: auto; }
+.careplan-field input, .careplan-field textarea { box-sizing: border-box; width: 100%; min-width: 0; }
+.careplan-exercise-error { color: #b42318; margin: 0; overflow-wrap: anywhere; }
+.careplan-action-btn:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 680px) {
+  .careplan-exercises-header { flex-wrap: wrap; }
+  .careplan-exercises .header-chip-btn, .careplan-action-btn, .careplan-modal-close {
+    min-height: 44px; min-width: 44px;
+  }
+  .careplan-exercise-actions, .careplan-form-actions { flex-wrap: wrap; }
+  .careplan-exercise-actions button, .careplan-form-actions button { flex: 1 1 auto; }
+  .careplan-field input, .careplan-field textarea { font-size: 16px; min-height: 44px; }
+}

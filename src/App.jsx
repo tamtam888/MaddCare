@@ -1,26 +1,36 @@
-import { useState, useEffect, useCallback } from "react";
+import { lazy, Suspense, useState, useEffect, useCallback } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import { get, set } from "idb-keyval";
 import { usePatients } from "./hooks/usePatients";
-import { LanguageProvider } from "./i18n/LanguageContext";
-import DashboardPage from "./pages/DashboardPage";
-import PatientsPage from "./pages/PatientsPage";
-import PatientDetailsPage from "./pages/PatientDetailsPage";
-import CarePlansPage from "./pages/CarePlansPage";
-import CalendarTreatmentsPage from "./pages/CalendarTreatmentsPage";
-import LoginPage from "./pages/LoginPage";
+import { useLocalBackupFolder } from "./hooks/useLocalBackupFolder.js";
+import { LanguageProvider, useLanguage } from "./i18n/LanguageContext";
+
 import PrivacyGate from "./components/PrivacyGate";
-import UsersPage from "./pages/UsersPage";
-import TreatmentPage from "./pages/TreatmentPage";
-import MediaPage from "./pages/MediaPage";
-import SettingsPage from "./pages/SettingsPage";
+import InviteAcceptancePage from "./pages/InviteAcceptancePage";
+import { isInvitePath, isInviteProofPath, isRoleSignoutPath, inviteAcceptanceEnabled, inviteProofEnabled, roleSignoutEnabled } from "./lib/pilotInviteAcceptance";
+import PilotAccessGate from "./components/PilotAccessGate";
+import { isPilotLoggedIn, currentPilotIdentity, currentPilotIdentityEpoch, syntheticAuth, signOutPilot } from "./lib/pilotSession";
+
 import { medplum } from "./medplumClient";
 import Sidebar from "./components/Sidebar";
+import { createVisitDraftCache } from "./utils/visitDraftCache.js";
+import { getCurrentIdentity, patientJournalKey } from "./utils/patientIdentity.js";
 import { useTrialStatus } from "./hooks/useTrialStatus";
 import TrialExpired from "./components/TrialExpired";
 import "./App.css";
 
-const LOGGED_IN_KEY = "mc_logged_in";
+// Load route modules only when needed, retaining all existing routes and props.
+const DashboardPage = lazy(() => import("./pages/DashboardPage"));
+const PatientsPage = lazy(() => import("./pages/PatientsPage"));
+const PatientDetailsPage = lazy(() => import("./pages/PatientDetailsPage"));
+const CarePlansPage = lazy(() => import("./pages/CarePlansPage"));
+const CalendarTreatmentsPage = lazy(() => import("./pages/CalendarTreatmentsPage"));
+const LoginPage = lazy(() => import("./pages/LoginPage"));
+const UsersPage = lazy(() => import("./pages/UsersPage"));
+const TreatmentPage = lazy(() => import("./pages/TreatmentPage"));
+const MediaPage = lazy(() => import("./pages/MediaPage"));
+const SettingsPage = lazy(() => import("./pages/SettingsPage"));
+
 const THERAPISTS_KEY = "mc_therapists_v1";
 const PRIVACY_KEY = "mc_privacy_confidentiality_accepted_v1";
 
@@ -32,13 +42,7 @@ function isPrivacyAccepted() {
   }
 }
 
-function isLoggedIn() {
-  try {
-    return localStorage.getItem(LOGGED_IN_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
+const isLoggedIn = isPilotLoggedIn;
 
 function normalizeString(v) {
   return String(v ?? "").trim();
@@ -105,16 +109,67 @@ function SimplePage({ title, text }) {
   );
 }
 
-function App() {
+function PatientStorageNotice({ status, backupStatus, quarantinedCount = 0 }) {
+  const { lang } = useLanguage();
+  if (status !== "error" && backupStatus !== "error" && quarantinedCount === 0) return null;
+  return (
+    <div role="alert" className="trial-warning-banner">
+      {status === "error"
+        ? (lang === "he"
+          ? "לא ניתן לאמת שמירה מקומית. השינויים האחרונים עלולים שלא להישמר לאחר סגירה. יש לייצא גיבוי לפני יציאה."
+          : "Local saving could not be verified. Recent changes may be lost on closing. Export a backup before leaving.")
+        : backupStatus === "error"
+          ? (lang === "he"
+            ? "הגיבוי היומי לא הושלם. אין להסתמך עליו עד שהשמירה תאומת."
+            : "Daily backup did not complete. Do not rely on it until saving is verified.")
+          : (lang === "he"
+            ? `${quarantinedCount} רשומות לא אומתו בענן. הן הופרדו מהרשימה הפעילה ונשמרו לשחזור מקומי בלבד. יש לבדוק לפני המשך טיפול.`
+            : `${quarantinedCount} records could not be verified in the cloud. They are held for local recovery, outside the active list. Review before continuing care.`)}
+    </div>
+  );
+}
+
+function SecureScopeNotice() {
+  const { lang, t, setLang } = useLanguage();
+  return <div className="app-loading" role="status">
+    <p>{lang === "he" ? "ממתינים לאימות הגישה לרשומות בענן. מידע מקומי לא יוצג לפני אימות." : "Waiting to verify cloud record access. Local records will not be displayed before verification."}</p>
+    <button type="button" onClick={() => setLang(lang === "he" ? "en" : "he")}>{lang === "he" ? "English" : "עברית"}</button>
+    <button type="button" onClick={() => { void signOutPilot().catch(() => {}).finally(() => window.location.replace("/login")); }}>{t("signOut")}</button>
+  </div>;
+}
+
+// Stable route wrapper: saving a record must not remount the settings page.
+function RequireAuth({ element, storageStatus }) {
+  if (!isLoggedIn()) return <Navigate to="/login" replace />;
+  if (storageStatus === "loading") {
+    return <div className="app-loading" role="status">Loading saved patients...</div>;
+  }
+  return element;
+}
+
+function ClinicalApp() {
   const location = useLocation();
   const loggedIn = isLoggedIn();
   const [privacyAccepted, setPrivacyAccepted] = useState(() => isPrivacyAccepted());
+  const [hasUnsavedTreatment, setHasUnsavedTreatment] = useState(false);
+  // The recovery cache belongs to this mounted clinical app and verified session.
+  const [visitDraftCache] = useState(() => createVisitDraftCache(() => {
+    const scope = isPilotLoggedIn() && patientJournalKey(getCurrentIdentity());
+    return scope ? JSON.stringify([scope, currentPilotIdentityEpoch()]) : null;
+  }));
+  useEffect(() => {
+    if (!loggedIn) visitDraftCache.clear();
+  }, [loggedIn, visitDraftCache]);
 
   const patientsState = usePatients();
   const { patients } = patientsState;
 
   const [medplumProfile, setMedplumProfile] = useState(null);
   const [authReady, setAuthReady] = useState(false);
+  const folderBackup = useLocalBackupFolder({
+    enabled: loggedIn && authReady && patientsState.cloudAccessReady,
+    readDailyBackup: patientsState.readDailyBackup,
+  });
 
   const { isExpired: trialExpired, daysLeft: trialDaysLeft } = useTrialStatus();
 
@@ -143,8 +198,8 @@ function App() {
         } catch {
           if (!cancelled) setMedplumProfile({ ok: true });
         }
-      } catch (error) {
-        if (import.meta.env.DEV) console.error("Medplum auth init failed:", error);
+      } catch {
+        if (import.meta.env.DEV) console.error("Medplum auth init failed");
         if (!cancelled) setMedplumProfile(null);
       } finally {
         if (!cancelled) setAuthReady(true);
@@ -159,6 +214,12 @@ function App() {
   }, []);
 
   const handleConnectMedplum = async () => {
+    if (!syntheticAuth && !currentPilotIdentity()?.medplumBinding) {
+      alert(document.documentElement.lang === "he"
+        ? "טרם אומת שיוך החשבון ל-Medplum. השמירה המקומית זמינה. יש לפנות למנהל המערכת."
+        : "The Medplum account link has not been verified. Local saving remains available. Contact your administrator.");
+      return;
+    }
     try {
       if (medplum.isAuthenticated()) {
         const confirmDisconnect = window.confirm("Are you sure you want to disconnect from Medplum?");
@@ -167,10 +228,10 @@ function App() {
           setMedplumProfile(null);
         }
       } else {
-        medplum.signInWithRedirect();
+        await medplum.signInWithRedirect();
       }
-    } catch (error) {
-      if (import.meta.env.DEV) console.error("Connect/disconnect failed:", error);
+    } catch {
+      if (import.meta.env.DEV) console.error("Connect/disconnect failed");
       alert("Failed to connect to Medplum. Please try again.");
     }
   };
@@ -208,8 +269,8 @@ function App() {
       const patientId = String(payload?.patientId || "").trim();
       const text = String(payload?.text || "").trim();
       const audioId = payload?.audioId ?? null;
-      if (!patientId) return;
-      patientsState.handleSaveTranscription(patientId, text, audioId);
+      if (!patientId) return false;
+      return patientsState.handleSaveTranscription(patientId, text, audioId, payload?.entryId, payload?.protectExisting === true);
     },
     [patientsState]
   );
@@ -222,22 +283,19 @@ function App() {
     return <div className="app-loading">Loading MedicalCare...</div>;
   }
 
-  const RequireAuth = ({ element }) => {
-    if (!isLoggedIn()) return <Navigate to="/login" replace />;
-    return element;
-  };
-
-  const RedirectRoot = () => <Navigate to={loggedIn ? "/dashboard" : "/login"} replace />;
-
   const isLoginRoute = location.pathname === "/login";
+  if (!syntheticAuth && !patientsState.cloudAccessReady && !isLoginRoute) {
+    return <LanguageProvider><SecureScopeNotice /></LanguageProvider>;
+  }
 
   return (
     <LanguageProvider>
     {trialExpired && <TrialExpired />}
     <div className="app-shell">
-      {loggedIn && !isLoginRoute ? <Sidebar /> : null}
+      {loggedIn && !isLoginRoute ? <Sidebar hasUnsavedTreatment={hasUnsavedTreatment} /> : null}
 
       <div className="app-main-area">
+        {loggedIn && !isLoginRoute && <PatientStorageNotice status={patientsState.localStorageStatus} backupStatus={patientsState.dailyBackupStatus} quarantinedCount={patientsState.quarantinedCount} />}
         {loggedIn && !isLoginRoute && trialDaysLeft !== null && trialDaysLeft <= 7 && !trialExpired ? (
           <div className="trial-warning-banner">
             ⏳ Trial: {trialDaysLeft} day{trialDaysLeft !== 1 ? "s" : ""} left — contact us to continue your subscription.
@@ -261,8 +319,9 @@ function App() {
         ) : null}
 
         <main className="app-main">
+          <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
           <Routes>
-            <Route path="/" element={<RedirectRoot />} />
+            <Route path="/" element={<Navigate to={loggedIn ? "/dashboard" : "/login"} replace />} />
 
             <Route
               path="/login"
@@ -275,13 +334,15 @@ function App() {
               }
             />
 
-            <Route path="/dashboard" element={<RequireAuth element={<DashboardPage patients={patients} />} />} />
+            <Route path="/dashboard" element={<RequireAuth storageStatus={patientsState.localStorageStatus} element={<DashboardPage patients={patients} />} />} />
 
             <Route
               path="/users"
               element={
-                <RequireAuth
-                  element={<UsersPage handleSyncAllTherapistsToMedplum={handleSyncAllTherapistsToMedplum} />}
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
+                  element={syntheticAuth || currentPilotIdentity()?.isAdmin
+                    ? <UsersPage handleSyncAllTherapistsToMedplum={handleSyncAllTherapistsToMedplum} />
+                    : <Navigate to="/dashboard" replace />}
                 />
               }
             />
@@ -289,7 +350,7 @@ function App() {
             <Route
               path="/patients"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <PatientsPage
                       patients={patientsState.patients}
@@ -309,7 +370,7 @@ function App() {
             <Route
               path="/patients/:idNumber"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <PatientDetailsPage
                       patients={patientsState.patients}
@@ -336,11 +397,13 @@ function App() {
             <Route
               path="/treatment"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <TreatmentPage
                       patients={patientsState.patients}
                       onSaveTranscription={handleSaveTranscriptionFromTreatment}
+                      onDraftStateChange={setHasUnsavedTreatment}
+                      draftCache={visitDraftCache}
                     />
                   }
                 />
@@ -350,7 +413,7 @@ function App() {
             <Route
               path="/media"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <MediaPage selectedPatient={patientsState.selectedPatient} patients={patientsState.patients} />
                   }
@@ -361,7 +424,7 @@ function App() {
             <Route
               path="/data/care-plan"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <CarePlansPage
                       patients={patientsState.patients}
@@ -375,7 +438,7 @@ function App() {
             <Route
               path="/data/appointment"
               element={
-                <RequireAuth
+                <RequireAuth storageStatus={patientsState.localStorageStatus}
                   element={
                     <CalendarTreatmentsPage
                       medplumProfile={medplumProfile}
@@ -388,11 +451,17 @@ function App() {
 
             <Route
               path="/settings"
-              element={<RequireAuth element={<SettingsPage />} />}
+              element={<RequireAuth storageStatus={patientsState.localStorageStatus} element={<SettingsPage
+                readDailyBackup={patientsState.readDailyBackup}
+                restoreDailyBackup={patientsState.restoreDailyBackup}
+                folderBackup={folderBackup}
+                dailyBackupStatus={patientsState.dailyBackupStatus}
+              />} />}
             />
 
             <Route path="*" element={<Navigate to={loggedIn ? "/patients" : "/login"} replace />} />
           </Routes>
+          </Suspense>
         </main>
 
         {loggedIn && !isLoginRoute ? (
@@ -408,4 +477,52 @@ function App() {
   );
 }
 
-export default App;
+// The directory-only role never mounts ClinicalApp (patient hooks, backups,
+// clinical routes, Medplum initialization or the clinical sidebar).
+function DirectoryHeader() {
+  const { lang, setLang, t } = useLanguage();
+  return <header className="app-header">
+    <div className="app-header-right">
+      <button type="button" className="primary-button" onClick={() => setLang(lang === "he" ? "en" : "he")}>{lang === "he" ? "English" : "עברית"}</button>
+      <button type="button" className="primary-button" onClick={() => {
+        void signOutPilot().catch(() => {}).finally(() => window.location.replace("/login"));
+      }}>{t("signOut")}</button>
+    </div>
+  </header>;
+}
+
+function SystemAdminApp() {
+  return <LanguageProvider>
+    <div className="app-shell">
+      <div className="app-main-area">
+        <DirectoryHeader />
+        <main className="app-main">
+          <Suspense fallback={<div className="app-loading" role="status">Loading...</div>}>
+            <Routes>
+              <Route path="/users" element={<UsersPage />} />
+              <Route path="*" element={<Navigate to="/users" replace />} />
+            </Routes>
+          </Suspense>
+        </main>
+      </div>
+    </div>
+  </LanguageProvider>;
+}
+
+export default function App() {
+  const location = useLocation();
+  if (isInvitePath(location.pathname) || isInviteProofPath(location.pathname) || isRoleSignoutPath(location.pathname)) {
+    const roleChange=isRoleSignoutPath(location.pathname);
+    const proofMode=roleChange||isInviteProofPath(location.pathname);
+    const acceptEnabled=inviteAcceptanceEnabled(syntheticAuth);
+    const proofEnabled=inviteProofEnabled(syntheticAuth);
+    return <LanguageProvider><InviteAcceptancePage key={roleChange?"role-signout":proofMode?"proof":"accept"} proofMode={proofMode} roleChange={roleChange}
+      proofEnabled={proofEnabled} enabled={roleChange?roleSignoutEnabled(syntheticAuth):proofMode?proofEnabled:acceptEnabled}/></LanguageProvider>;
+  }
+  if (syntheticAuth) return <ClinicalApp />;
+  return <PilotAccessGate renderApp={identity =>
+    identity.role === "system_admin"
+      ? <SystemAdminApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
+      : <ClinicalApp key={`${identity.userId}:${identity.therapistId}:${identity.role}`} />
+  } />;
+}

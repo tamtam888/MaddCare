@@ -101,7 +101,7 @@ function DashboardPage({ patients = [] }) {
     }
 
     return base;
-  }, [isAdmin, navigate, t, lang]);
+  }, [isAdmin, navigate, t]);
 
   return (
     <div className="dashboard-page">

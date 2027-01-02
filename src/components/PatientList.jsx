@@ -1,5 +1,6 @@
 import "./PatientList.css";
 import { Clock, Pencil, Trash2, MapPin } from "lucide-react";
+import { useLanguage } from "../i18n/LanguageContext";
 
 function getInitials(firstName, lastName) {
   const first = (firstName || "").trim();
@@ -53,24 +54,23 @@ function getGenderNameClass(g) {
 }
 
 function PatientList({ patients = [], onEditPatient, onDeletePatient, onViewPatient }) {
+  const { t } = useLanguage();
   const canView = typeof onViewPatient === "function";
-
-  function handleRowKeyDown(e, patient) {
-    if (!canView) return;
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onViewPatient(patient);
-    }
-  }
+  const NameCell = canView ? "button" : "div";
+  const statusKeys = {
+    active: "statusActive", stable: "stable", inactive: "statusInactive",
+    disabled: "disabled", disable: "disabled", "not active": "statusNotActive",
+    "not-active": "statusNotActive", notactive: "statusNotActive",
+  };
 
   return (
     <div className="patient-list-card">
       <div className="patient-list-header-row">
-        <div className="patient-header-cell patient-header-name">NAME / ID</div>
-        <div className="patient-header-cell">STATUS</div>
-        <div className="patient-header-cell">CONDITIONS</div>
-        <div className="patient-header-cell">LOCATION</div>
-        <div className="patient-header-cell patient-header-actions">ACTIONS</div>
+        <div className="patient-header-cell patient-header-name">{t('labelName')} / {t('idNumber')}</div>
+        <div className="patient-header-cell">{t('status')}</div>
+        <div className="patient-header-cell">{t('colConditions')}</div>
+        <div className="patient-header-cell">{t('colLocation')}</div>
+        <div className="patient-header-cell patient-header-actions">{t('colActions')}</div>
       </div>
 
       <div className="patient-list-body">
@@ -85,24 +85,24 @@ function PatientList({ patients = [], onEditPatient, onDeletePatient, onViewPati
             <div
               className="patient-row"
               key={key}
-              role={canView ? "button" : undefined}
-              tabIndex={canView ? 0 : undefined}
               onClick={canView ? () => onViewPatient(p) : undefined}
-              onKeyDown={canView ? (e) => handleRowKeyDown(e, p) : undefined}
             >
-              <div className="patient-cell patient-cell-name">
-                <div className={`patient-avatar ${getGenderClass(p.gender)}`}>
+              <NameCell className="patient-cell patient-cell-name" {...(canView ? {
+                type: "button",
+                onClick: (e) => { e.stopPropagation(); onViewPatient(p); },
+              } : {})}>
+                <span aria-hidden="true" className={`patient-avatar ${getGenderClass(p.gender)}`}>
                   {getInitials(p.firstName, p.lastName)}
-                </div>
+                </span>
 
-                <div className="patient-name-block">
-                  <div className={`patient-name ${getGenderNameClass(p.gender)}`}>{(p.firstName || "") + " " + (p.lastName || "")}</div>
-                  <div className="patient-id">ID: {idValue}</div>
-                </div>
-              </div>
+                <span className="patient-name-block">
+                  <span className={`patient-name ${getGenderNameClass(p.gender)}`}>{(p.firstName || "") + " " + (p.lastName || "")}</span>
+                  <span className="patient-id">{t('idNumber')}: <bdi>{idValue}</bdi></span>
+                </span>
+              </NameCell>
 
               <div className="patient-cell">
-                <span className={getStatusClass(status)}>{status}</span>
+                <span className={getStatusClass(status)}>{Object.hasOwn(statusKeys, String(status).toLowerCase().trim()) ? t(statusKeys[String(status).toLowerCase().trim()]) : status}</span>
               </div>
 
               <div className="patient-cell patient-cell-conditions">
@@ -135,6 +135,8 @@ function PatientList({ patients = [], onEditPatient, onDeletePatient, onViewPati
                   <button
                     type="button"
                     className="patient-action-btn"
+                    aria-label={t('viewHistory')}
+                    disabled={typeof onViewPatient !== "function"}
                     onClick={
                       onViewPatient
                         ? (e) => {
@@ -144,15 +146,18 @@ function PatientList({ patients = [], onEditPatient, onDeletePatient, onViewPati
                         : undefined
                     }
                   >
-                    <Clock size={14} />
+                    <Clock size={14} aria-hidden="true" />
+                    <span className="patient-action-label">{t('viewHistory')}</span>
                   </button>
-                  <span className="action-tooltip">View History</span>
+                  <span className="action-tooltip" aria-hidden="true">{t('viewHistory')}</span>
                 </div>
 
                 <div className="action-tooltip-wrapper">
                   <button
                     type="button"
                     className="patient-action-btn"
+                    aria-label={t('edit')}
+                    disabled={typeof onEditPatient !== "function"}
                     onClick={
                       onEditPatient
                         ? (e) => {
@@ -162,27 +167,33 @@ function PatientList({ patients = [], onEditPatient, onDeletePatient, onViewPati
                         : undefined
                     }
                   >
-                    <Pencil size={14} />
+                    <Pencil size={14} aria-hidden="true" />
+                    <span className="patient-action-label">{t('edit')}</span>
                   </button>
-                  <span className="action-tooltip">Edit</span>
+                  <span className="action-tooltip" aria-hidden="true">{t('edit')}</span>
                 </div>
 
                 <div className="action-tooltip-wrapper">
                   <button
                     type="button"
                     className="patient-action-btn patient-action-danger"
+                    aria-label={t('delete')}
+                    disabled={typeof onDeletePatient !== "function"}
                     onClick={
                       onDeletePatient
                         ? (e) => {
                             e.stopPropagation();
-                            onDeletePatient(p);
+                            if (window.confirm(`${t('patientDirectoryDeleteConfirm')}\n${[p.firstName, p.lastName].filter(Boolean).join(' ')} (${idValue})`)) {
+                              onDeletePatient(p);
+                            }
                           }
                         : undefined
                     }
                   >
-                    <Trash2 size={14} />
+                    <Trash2 size={14} aria-hidden="true" />
+                    <span className="patient-action-label">{t('delete')}</span>
                   </button>
-                  <span className="action-tooltip">Delete</span>
+                  <span className="action-tooltip" aria-hidden="true">{t('delete')}</span>
                 </div>
               </div>
             </div>

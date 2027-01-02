@@ -235,37 +235,71 @@
   opacity: 1;
 }
 
-/* Responsive */
+/* Native primary action and responsive layout retain all three existing actions. */
+button.patient-cell-name {
+  width: 100%;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.patient-name-block { min-width: 0; overflow-wrap: anywhere; }
+.patient-avatar { flex-shrink: 0; }
+.patient-status-pill, .patient-condition-pill, .patient-cell-location { overflow-wrap: anywhere; min-width: 0; }
+.patient-action-label { display: none; }
+.patient-action-btn:disabled { opacity: .55; cursor: not-allowed; }
+.patient-cell-name:focus-visible, .patient-action-btn:focus-visible {
+  outline: 2px solid #2563eb;
+  outline-offset: 2px;
+}
+.action-tooltip-wrapper:focus-within .action-tooltip { visibility: visible; opacity: 1; }
+
 @media (max-width: 900px) {
-  .patient-list-card {
-    padding-inline: 0.4rem;
+  .patient-list-card { padding-inline: 0.4rem; }
+  .patient-list-header-row, .patient-row {
+    grid-template-columns: minmax(0, 3fr) minmax(0, 1.4fr) minmax(0, 1.8fr) minmax(110px, 1.6fr);
+    gap: 0.35rem;
   }
-
-  .patient-list-header-row,
-  .patient-row {
-    grid-template-columns: 3fr 1.4fr 0fr 1.8fr 1.6fr;
-  }
-
-  .patient-cell-conditions {
-    display: none;
-  }
+  .patient-list-header-row > :nth-child(3), .patient-cell-conditions { display: none; }
 }
 
 @media (max-width: 640px) {
-  .patient-list-header-row,
-  .patient-row {
-    grid-template-columns: 1fr 1.1fr;
-    grid-template-rows: auto auto;
-    row-gap: 0.4rem;
+  .patient-list-header-row, .patient-row {
+    grid-template-columns: minmax(0, 1fr) minmax(0, .65fr);
+    grid-template-rows: auto;
+    row-gap: 0.5rem;
+    padding-inline: 0.5rem;
   }
-
-  .patient-header-cell:nth-child(n + 3),
-  .patient-row .patient-cell:nth-child(n + 3) {
+  .patient-header-cell:nth-child(n + 3), .patient-cell-conditions, .patient-cell-location {
     display: none;
   }
-
+  .patient-cell-name { min-height: 44px; }
   .patient-cell-actions {
-    justify-content: flex-start;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.35rem;
   }
+  .patient-cell-actions .action-tooltip-wrapper { min-width: 0; }
+  .patient-cell-actions .patient-action-btn {
+    width: 100%;
+    min-height: 50px;
+    height: auto;
+    padding: 4px;
+    flex-direction: column;
+    gap: 2px;
+    border-radius: 10px;
+    box-sizing: border-box;
+  }
+  .patient-action-label {
+    display: block;
+    font-size: 0.72rem;
+    line-height: 1.2;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+  .patient-cell-actions .action-tooltip { display: none; }
 }

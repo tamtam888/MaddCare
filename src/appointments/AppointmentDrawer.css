@@ -296,3 +296,17 @@
   background: rgba(99, 102, 241, 0.08);
   border-color: rgba(99, 102, 241, 0.5);
 }
+
+.mc-patient-shortcuts { display: flex; gap: 8px; flex-wrap: wrap; }
+@media (max-width: 768px) {
+  .mc-drawer { height: 100%; height: 100dvh; min-height: 0; }
+  .mc-drawer-body { min-height: 0; padding-bottom: max(16px, env(safe-area-inset-bottom)); }
+  .mc-drawer .mc-field, .mc-drawer .mc-grid2 { min-width: 0; }
+  .mc-drawer .mc-input, .mc-drawer .mc-textarea {
+    min-width: 0; width: 100%; box-sizing: border-box; font-size: 16px; min-height: 44px;
+  }
+  .mc-drawer .mc-button, .mc-drawer-close { min-height: 44px; }
+  .mc-drawer-close { min-width: 44px; }
+  .mc-drawer-footer, .mc-drawer-footer-actions, .mc-video-section { flex-wrap: wrap; }
+  .mc-patient-shortcuts > button { flex: 1 1 130px; }
+}

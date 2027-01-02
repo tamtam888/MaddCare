@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { appointmentInputSchema, AppointmentStatus } from "./appointmentSchema";
-import { toISODateTimeLocalInput, fromISODateTimeLocalInput } from "../utils/dateFormat";
+import { toISODateTimeLocalInput } from "../utils/dateFormat";
+import { parseAppointmentDateTime } from "./appointmentDates";
 import { capitalizeWords, isProbablyId, capitalizeSentences } from "../utils/textFormatters";
 import "./AppointmentDrawer.css";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -42,6 +43,7 @@ function buildVideoUrl(patient, mode, therapistId, allPatients, lang) {
 }
 
 function openVideo(patient, mode, therapistId, allPatients, lang) {
+  if (patient?.videoConsentGiven !== true) return;
   const url = buildVideoUrl(patient, mode, therapistId, allPatients, lang);
   window.open(url, "_blank", "noopener,noreferrer");
 }
@@ -143,7 +145,14 @@ function buildSuggestions(list, query) {
   return Array.from(uniqueById.values()).slice(0, 30);
 }
 
-export default function AppointmentDrawer({
+export default function AppointmentDrawer(props) {
+  if (!props.open) return null;
+  const initial = props.initialValues;
+  const key = initial?.id ?? `${props.mode}:${initial?.patientId ?? ''}:${initial?.start ?? ''}`;
+  return <AppointmentDrawerContent key={key} {...props} />;
+}
+
+function AppointmentDrawerContent({
   open,
   mode,
   patients = [],
@@ -151,6 +160,8 @@ export default function AppointmentDrawer({
   onClose,
   onSave,
   onDelete,
+  onOpenPatient,
+  onStartTreatment,
   loading,
   isAdmin = false,
   currentTherapistId = "",
@@ -158,7 +169,7 @@ export default function AppointmentDrawer({
   therapists = [],
 }) {
   const { t, lang } = useLanguage();
-  const list = Array.isArray(patients) ? patients : [];
+  const list = useMemo(() => Array.isArray(patients) ? patients : [], [patients]);
   const safeTherapists = Array.isArray(therapistOptions) ? therapistOptions : [];
   const activeTherapists = Array.isArray(therapists)
     ? therapists.filter((th) => th.active !== false)
@@ -181,7 +192,7 @@ export default function AppointmentDrawer({
     register,
     handleSubmit,
     reset,
-    watch,
+    control,
     setValue,
     trigger,
     setError,
@@ -189,13 +200,16 @@ export default function AppointmentDrawer({
     formState: { errors, isSubmitting },
   } = form;
 
-  const patientIdValue = watch("patientId");
-  const startValue = watch("start");
-  const endValue = watch("end");
-  const notesValue = watch("notes");
-  const therapistIdValue = watch("therapistId");
+  const patientIdValue = useWatch({ control, name: "patientId" });
+  const startValue = useWatch({ control, name: "start" });
+  const endValue = useWatch({ control, name: "end" });
+  const notesValue = useWatch({ control, name: "notes" });
+  const therapistIdValue = useWatch({ control, name: "therapistId" });
 
-  const [query, setQuery] = useState("");
+  const [queryOverride, setQuery] = useState(null);
+  const initialPatientId = digitsOnly(initialValues?.patientId ?? "");
+  const initialPatient = list.find((p) => getPatientIdNumber(p) === initialPatientId);
+  const query = queryOverride ?? (initialPatientId ? (initialPatient ? getPatientLabel(initialPatient) : initialPatientId) : "");
 
   const resolution = useMemo(() => resolvePatient(list, query, t), [list, query, t]);
   const suggestions = useMemo(() => buildSuggestions(list, query), [list, query]);
@@ -218,19 +232,6 @@ export default function AppointmentDrawer({
       notes: initialValues?.notes || "",
     });
   }, [open, initialValues, reset, isAdmin, currentTherapistId]);
-
-  useEffect(() => {
-    if (!open) return;
-
-    const pid = initialValues?.patientId ? digitsOnly(initialValues.patientId) : "";
-    if (pid) {
-      const p = list.find((x) => getPatientIdNumber(x) === pid) || null;
-      setQuery(p ? getPatientLabel(p) : pid);
-      return;
-    }
-
-    setQuery("");
-  }, [open, initialValues, list]);
 
   useEffect(() => {
     if (!open) return;
@@ -316,10 +317,19 @@ export default function AppointmentDrawer({
     });
   };
 
+  const leaveForPatient = (action) => {
+    const current = form.getValues();
+    const changed = ["patientId", "therapistId", "start", "end", "status", "notes"].some(
+      (field) => String(current[field] ?? "") !== String(initialValues?.[field] ?? "")
+    );
+    if (!changed || window.confirm(t('calendarLeaveEdit'))) action(resolution.idNumber);
+  };
+
   if (!open) return null;
 
   const showLinked = Boolean(resolution.patient) && Boolean(resolution.idNumber);
   const therapistsEmpty = safeTherapists.length === 0;
+  const videoConsentGiven = resolution.patient?.videoConsentGiven === true;
 
   return (
     <div className="mc-drawer-overlay" onMouseDown={onClose}>
@@ -376,25 +386,27 @@ export default function AppointmentDrawer({
 
           <div className="mc-grid2">
             <div className="mc-field">
-              <label className="mc-label">{t('start')}</label>
+              <label className="mc-label" htmlFor="mc-appointment-start">{t('start')}</label>
               <input
                 className="mc-input"
                 type="datetime-local"
+                id="mc-appointment-start"
                 lang="en-GB"
                 value={toISODateTimeLocalInput(startValue)}
-                onChange={(e) => setValue("start", fromISODateTimeLocalInput(e.target.value), { shouldValidate: true })}
+                onChange={(e) => setValue("start", parseAppointmentDateTime(e.target.value), { shouldValidate: true, shouldDirty: true })}
               />
               {errors.start && <p className="mc-error">{String(errors.start.message)}</p>}
             </div>
 
             <div className="mc-field">
-              <label className="mc-label">{t('end')}</label>
+              <label className="mc-label" htmlFor="mc-appointment-end">{t('end')}</label>
               <input
                 className="mc-input"
                 type="datetime-local"
+                id="mc-appointment-end"
                 lang="en-GB"
                 value={toISODateTimeLocalInput(endValue)}
-                onChange={(e) => setValue("end", fromISODateTimeLocalInput(e.target.value), { shouldValidate: true })}
+                onChange={(e) => setValue("end", parseAppointmentDateTime(e.target.value), { shouldValidate: true, shouldDirty: true })}
               />
               {errors.end && <p className="mc-error">{String(errors.end.message)}</p>}
             </div>
@@ -453,6 +465,21 @@ export default function AppointmentDrawer({
             <textarea className="mc-textarea" rows={4} {...register("notes")} onBlur={handleNotesBlur} />
           </div>
 
+          {mode === "edit" && showLinked && resolution.idNumber === initialPatientId && (onOpenPatient || onStartTreatment) && (
+            <div className="mc-patient-shortcuts">
+              {onOpenPatient && (
+                <button type="button" className="mc-button" onClick={() => {
+                  leaveForPatient(onOpenPatient);
+                }}>{t('backToPatient')}</button>
+              )}
+              {onStartTreatment && (
+                <button type="button" className="mc-button mc-button--primary" onClick={() => {
+                  leaveForPatient(onStartTreatment);
+                }}>{t('startSession')}</button>
+              )}
+            </div>
+          )}
+
           {showLinked && resolution.patient && (
             <div className="mc-video-section">
               <span className="mc-video-label">{t('videoWorkflow')}</span>
@@ -460,21 +487,27 @@ export default function AppointmentDrawer({
                 <button
                   type="button"
                   className="mc-button mc-button--video"
+                  disabled={!videoConsentGiven}
                   onClick={() => openVideo(resolution.patient, "intake", currentTherapistId, list, lang)}
-                  title="Open intake video for this patient"
+                  title={!videoConsentGiven ? t('videoConsentRequired') : undefined}
                 >
                   {t('intakeVideo')}
                 </button>
                 <button
                   type="button"
                   className="mc-button mc-button--video"
+                  disabled={!videoConsentGiven}
                   onClick={() => openVideo(resolution.patient, "progress", currentTherapistId, list, lang)}
-                  title="Open progress comparison for this patient"
+                  title={!videoConsentGiven ? t('videoConsentRequired') : undefined}
                 >
                   📊 {t('progress')}
                 </button>
               </div>
             </div>
+          )}
+
+          {showLinked && !videoConsentGiven && (
+            <p className="mc-error" role="status">{t('videoConsentRequired')}</p>
           )}
 
           <footer className="mc-drawer-footer">

@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useNavigate, useParams } from "react-router-dom";
 import "./PatientDetailsPage.css";
 
 import CollapsibleBlock from "../components/patient/CollapsibleBlock";
+import PatientSectionShortcuts from "../components/patient/PatientSectionShortcuts";
 import InlineEditable from "../components/patient/InlineEditable";
 import PatientHeader from "../components/patient/PatientHeader";
 
@@ -25,17 +26,6 @@ import { formatDateDMY } from '../utils/dateFormat';
 
 const MEDIA_APP_BASE_URL =
   import.meta.env.VITE_MEDIA_APP_BASE_URL || "https://maddvideo.vercel.app";
-
-function buildMediaUrl({ medplumPatientId, patientId, lang }) {
-  const params = new URLSearchParams();
-
-  if (patientId) params.set("patientId", String(patientId).trim());
-  if (medplumPatientId) params.set("medplumPatientId", String(medplumPatientId).trim());
-  if (lang) params.set("lang", lang);
-
-  const qs = params.toString();
-  return `${MEDIA_APP_BASE_URL}/patients${qs ? `?${qs}` : ""}`;
-}
 
 function buildIntakeUrl(patientId, patientName, therapistId, activeIds = [], lang, discipline = '') {
   if (!patientId) return null;
@@ -65,12 +55,30 @@ function buildVideoWorkflowUrl({ patientId, patientName, mode, therapistId, acti
   return `${MEDIA_APP_BASE_URL}/patients/${encodeURIComponent(id)}?${params.toString()}`;
 }
 
-export default function PatientDetailsPage({
+export default function PatientDetailsPage(props) {
+  const { idNumber: idNumberParam = "" } = useParams();
+  const { therapistId, isAdmin } = useAuthContext();
+
+  // A route/account change starts a fresh detail session, including intake and history selection.
+  return (
+    <PatientDetailsSession
+      key={JSON.stringify([idNumberParam, therapistId, isAdmin])}
+      {...props}
+      idNumberParam={idNumberParam}
+      therapistId={therapistId}
+      isAdmin={isAdmin}
+    />
+  );
+}
+
+function PatientDetailsSession({
+  idNumberParam,
+  therapistId,
+  isAdmin,
   patients = [],
   onUpdatePatient,
   cloudSyncStatusFor,
   handleSelectPatient,
-  handleSaveTranscription,
   handleDeleteReport,
   handleExportPatients,
   handleImportPatients,
@@ -79,18 +87,26 @@ export default function PatientDetailsPage({
   handleSaveCarePlanEntry,
 }) {
   const navigate = useNavigate();
-  const { idNumber: idNumberParam = "" } = useParams();
-  const { therapistId, isAdmin } = useAuthContext();
   const { t, lang } = useLanguage();
 
-  const patientFromStore = useMemo(() => {
+  const currentPatient = useMemo(() => {
     const key = String(idNumberParam || "").trim();
     if (!key) return null;
     return patients.find((p) => String(p?.idNumber || "").trim() === key) || null;
   }, [patients, idNumberParam]);
 
-  const [editablePatient, setEditablePatient] = useState(patientFromStore);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState(() => new Set());
+  const [quickSectionOpen, setQuickSectionOpen] = useState({ history: false, carePlan: false, reports: false });
+  const sectionHeaders = useRef({});
+  const changeQuickSection = (section, open) => setQuickSectionOpen(previous => ({ ...previous, [section]: open }));
+  const jumpToSection = section => {
+    changeQuickSection(section, true);
+    const header = sectionHeaders.current[section];
+    if (header) {
+      header.focus({ preventScroll: true });
+      header.scrollIntoView({ block: "start" });
+    }
+  };
   const [therapists, setTherapists] = useState([]);
   const [therapistsSyncError, setTherapistsSyncError] = useState(null);
   const [latestIntake, setLatestIntake] = useState(null);
@@ -106,18 +122,8 @@ export default function PatientDetailsPage({
   }, []);
 
   useEffect(() => {
-    setEditablePatient(patientFromStore);
-  }, [patientFromStore]);
-
-  useEffect(() => {
-    setSelectedHistoryIds(new Set());
-    setIntakeDetail(null);
-    setShowIntakeDetail(false);
-  }, [editablePatient?.idNumber]);
-
-  useEffect(() => {
     if (idNumberParam) handleSelectPatient?.(idNumberParam);
-  }, [idNumberParam]);
+  }, [idNumberParam, handleSelectPatient]);
 
   const toggleHistorySelected = (entryId) => {
     const id = String(entryId || "");
@@ -132,32 +138,30 @@ export default function PatientDetailsPage({
 
   const clearSelectedHistory = () => setSelectedHistoryIds(new Set());
 
-  const selectedHistoryEntries = useMemo(() => {
-    const all = Array.isArray(editablePatient?.history) ? editablePatient.history : [];
-    if (!selectedHistoryIds.size) return [];
-    return all.filter((e) => selectedHistoryIds.has(String(e?.id || "")));
-  }, [editablePatient?.history, selectedHistoryIds]);
+  const historyEntries = Array.isArray(currentPatient?.history) ? currentPatient.history : [];
+  const selectedHistoryEntries = selectedHistoryIds.size
+    ? historyEntries.filter(e => selectedHistoryIds.has(String(e?.id || "")))
+    : [];
 
-  const updatePatient = (updated) => {
-    setEditablePatient(updated);
-    onUpdatePatient?.(updated);
+  const patchPatient = (patchOrUpdater) => {
+    const id = currentPatient?.idNumber;
+    if (id) return onUpdatePatient?.(id, patchOrUpdater);
   };
 
-  const updateField = (field, value) => updatePatient({ ...editablePatient, [field]: value });
+  const updateField = (field, value) => patchPatient({ [field]: value });
 
-  const updateHistory = (nextHistory) => {
-    const safe = Array.isArray(nextHistory) ? nextHistory : [];
-    updatePatient({ ...editablePatient, history: safe });
-  };
+  const updateHistory = (mutate) => patchPatient(current => ({
+    history: mutate(Array.isArray(current.history) ? current.history : []),
+  }));
 
   const handleStartTreatment = () => {
-    const pid = String(editablePatient?.idNumber || "").trim();
+    const pid = String(currentPatient?.idNumber || "").trim();
     if (!pid) return;
     navigate(`/treatment?patientId=${encodeURIComponent(pid)}`);
   };
 
   const handleClickSyncPatient = () => {
-    const patientId = editablePatient?.idNumber;
+    const patientId = currentPatient?.idNumber;
     if (!patientId) return;
     if (typeof handleSyncPatientToMedplum === "function") {
       handleSyncPatientToMedplum(patientId);
@@ -168,48 +172,24 @@ export default function PatientDetailsPage({
     if (typeof handleExportPatients === "function") handleExportPatients();
   };
 
-  const onSaveTranscriptionLocal = useCallback(
-    (payloadOrPatientId, maybeText, maybeAudioId) => {
-      const patientId = editablePatient?.idNumber;
-      if (!patientId) return;
-
-      let text = "";
-      let audioId = null;
-
-      if (typeof payloadOrPatientId === "object" && payloadOrPatientId) {
-        text = String(payloadOrPatientId.text || "").trim();
-        audioId = payloadOrPatientId.audioId || null;
-      } else {
-        text = String(maybeText || "").trim();
-        audioId = maybeAudioId || null;
-      }
-
-      if (!text && !audioId) return;
-
-      handleSelectPatient?.(patientId);
-      if (typeof handleSaveTranscription === "function") {
-        handleSaveTranscription(patientId, text, audioId || null);
-      }
-    },
-    [editablePatient?.idNumber, handleSelectPatient, handleSaveTranscription]
-  );
-
   const medplumPatientId = useMemo(
-    () => (editablePatient ? pickMedplumPatientId(editablePatient) : ""),
-    [editablePatient]
+    () => (currentPatient ? pickMedplumPatientId(currentPatient) : ""),
+    [currentPatient]
   );
 
   const localPatientId = useMemo(
-    () => String(editablePatient?.idNumber || editablePatient?.id || "").trim(),
-    [editablePatient]
+    () => String(currentPatient?.idNumber || currentPatient?.id || "").trim(),
+    [currentPatient]
   );
 
   useEffect(() => {
     if (!localPatientId || !therapistId) return;
+    let cancelled = false;
     getLatestIntakeForPatient(localPatientId, therapistId, isAdmin)
-      .then(setLatestIntake)
-      .catch(() => {});
-  }, [localPatientId, therapistId]);
+      .then((data) => { if (!cancelled) setLatestIntake(data); })
+      .catch(() => { if (!cancelled) setLatestIntake(null); });
+    return () => { cancelled = true; };
+  }, [localPatientId, therapistId, isAdmin]);
 
   const handleViewIntake = useCallback(() => {
     if (showIntakeDetail) {
@@ -238,18 +218,9 @@ export default function PatientDetailsPage({
     [patients]
   );
 
-  const mediaUrl = useMemo(
-    () =>
-      buildMediaUrl({
-        medplumPatientId,
-        patientId: localPatientId,
-        lang,
-      }),
-    [medplumPatientId, localPatientId, lang]
-  );
 
   const handleStartIntake = () => {
-    const discipline = editablePatient?.primaryCareDiscipline || '';
+    const discipline = currentPatient?.primaryCareDiscipline || '';
     const intakeUrl = buildIntakeUrl(localPatientId, patientFullName, therapistId, activePatientIds, lang, discipline);
     if (!intakeUrl) return;
     window.open(intakeUrl, "_blank", "noopener,noreferrer");
@@ -267,10 +238,7 @@ export default function PatientDetailsPage({
     window.open(url, "_blank", "noopener,noreferrer");
   };
 
-  const patientFullName = useMemo(
-    () => buildFullName(editablePatient) || "",
-    [editablePatient]
-  );
+  const patientFullName = buildFullName(currentPatient) || "";
 
   const openVideoWorkflow = useCallback(
     (mode) => {
@@ -288,15 +256,14 @@ export default function PatientDetailsPage({
   );
 
   // ── Video consent ─────────────────────────────────────────────────────────────
-  const videoConsentGiven = Boolean(editablePatient?.videoConsentGiven);
-  const videoConsentDateFormatted = editablePatient?.videoConsentDate
-    ? new Date(editablePatient.videoConsentDate).toLocaleDateString("en-GB")
+  const videoConsentGiven = Boolean(currentPatient?.videoConsentGiven);
+  const videoConsentDateFormatted = currentPatient?.videoConsentDate
+    ? new Date(currentPatient.videoConsentDate).toLocaleDateString("en-GB")
     : null;
-  const patientSyncStatus = cloudSyncStatusFor?.(editablePatient?.idNumber) ?? 'idle';
+  const patientSyncStatus = cloudSyncStatusFor?.(currentPatient?.idNumber) ?? 'idle';
 
   const handleMarkVideoConsent = () => {
-    updatePatient({
-      ...editablePatient,
+    patchPatient({
       videoConsentGiven: true,
       videoConsentDate: new Date().toISOString(),
     });
@@ -304,21 +271,20 @@ export default function PatientDetailsPage({
 
   const handleRevokeVideoConsent = () => {
     if (!window.confirm(t('revokeConsentConfirm'))) return;
-    updatePatient({
-      ...editablePatient,
+    patchPatient({
       videoConsentGiven: false,
       videoConsentDate: null,
     });
   };
 
   const { addAppointment, updateAppointment, deleteAppointment } = useAppointments();
-  const apptDrawer = useAppointmentDrawer(editablePatient?.idNumber, {
+  const apptDrawer = useAppointmentDrawer(currentPatient?.idNumber, {
     addAppointment,
     updateAppointment,
     deleteAppointment,
   });
 
-  if (!editablePatient) {
+  if (!currentPatient) {
     return (
       <div className="patient-details-page">
         <div className="patient-card">
@@ -336,16 +302,16 @@ export default function PatientDetailsPage({
     );
   }
 
-  const historyCount = Array.isArray(editablePatient.history) ? editablePatient.history.length : 0;
+  const historyCount = Array.isArray(currentPatient.history) ? currentPatient.history.length : 0;
   const selectedCount = selectedHistoryEntries.length;
-  const historySubtitle = `${selectedCount} selected • ${historyCount} entries`;
-  const reportsUploadedCount = Array.isArray(editablePatient.reports) ? editablePatient.reports.length : 0;
-  const reportsSubtitle = `${selectedCount} selected • ${reportsUploadedCount} uploaded`;
+  const historySubtitle = `${selectedCount} ${t("historySelectedCountLabel")} • ${historyCount} ${t("historyEntriesCountLabel")}`;
+  const reportsUploadedCount = Array.isArray(currentPatient.reports) ? currentPatient.reports.length : 0;
+  const reportsSubtitle = `${selectedCount} ${t("historySelectedCountLabel")} • ${reportsUploadedCount} ${t("reportsUploadedCountLabel")}`;
 
   const detailsSubtitleParts = [];
-  if (String(editablePatient.phone || "").trim()) detailsSubtitleParts.push("phone");
-  if (String(editablePatient.email || "").trim()) detailsSubtitleParts.push("email");
-  if (String(editablePatient.address || "").trim()) detailsSubtitleParts.push("address");
+  if (String(currentPatient.phone || "").trim()) detailsSubtitleParts.push(t('labelPhone'));
+  if (String(currentPatient.email || "").trim()) detailsSubtitleParts.push(t('labelEmail'));
+  if (String(currentPatient.address || "").trim()) detailsSubtitleParts.push(t('labelAddress'));
   const detailsSubtitle = detailsSubtitleParts.length
     ? detailsSubtitleParts.join(" • ")
     : t('editContactDetails');
@@ -357,7 +323,7 @@ export default function PatientDetailsPage({
   return (
     <div className="patient-details-page">
       <PatientHeader
-        patient={editablePatient}
+        patient={currentPatient}
         medplumPatientId={medplumPatientId || localPatientId}
         onStartTreatment={handleStartTreatment}
         onStartIntake={handleStartIntake}
@@ -370,14 +336,19 @@ export default function PatientDetailsPage({
 
       {patientSyncStatus !== 'idle' && (
         <p
-          role={patientSyncStatus === 'error' ? 'alert' : 'status'}
+          role={['error', 'local-error'].includes(patientSyncStatus) ? 'alert' : 'status'}
           className={`pd-sync-status pd-sync-status--${patientSyncStatus}`}
         >
+          {patientSyncStatus === 'saving' && t('syncLocalSaving')}
+          {patientSyncStatus === 'offline' && t('syncOffline')}
+          {patientSyncStatus === 'local-error' && t('syncLocalFailed')}
           {patientSyncStatus === 'pending' && t('syncPending')}
           {patientSyncStatus === 'ok' && t('syncSaved')}
           {patientSyncStatus === 'error' && t('syncFailed')}
         </p>
       )}
+
+      <PatientSectionShortcuts onOpenSection={jumpToSection} />
 
       <div className="patient-sections-stack">
         <CollapsibleBlock title={t('patientDetailsSection')} subtitle={detailsSubtitle} defaultOpen={false}>
@@ -385,7 +356,7 @@ export default function PatientDetailsPage({
             <div className="details-row-inline">
               <span className="details-label">{t('labelPhone')}</span>
               <InlineEditable
-                value={editablePatient.phone || ""}
+                value={currentPatient.phone || ""}
                 placeholder={t('phAddPhone')}
                 inputType="tel"
                 onChange={(val) => updateField("phone", val)}
@@ -396,7 +367,7 @@ export default function PatientDetailsPage({
             <div className="details-row-inline">
               <span className="details-label">{t('labelEmail')}</span>
               <InlineEditable
-                value={editablePatient.email || ""}
+                value={currentPatient.email || ""}
                 placeholder={t('phAddEmail')}
                 onChange={(val) => updateField("email", val)}
                 className="details-value"
@@ -406,7 +377,7 @@ export default function PatientDetailsPage({
             <div className="details-row-inline">
               <span className="details-label">{t('labelAddress')}</span>
               <InlineEditable
-                value={editablePatient.address || ""}
+                value={currentPatient.address || ""}
                 placeholder={t('phStreetCity')}
                 onChange={(val) => updateField("address", val)}
                 className="details-value"
@@ -418,7 +389,7 @@ export default function PatientDetailsPage({
             <span className="details-label">{t('clinicalStatus')}</span>
             <select
               className="inline-input status-select"
-              value={["Active", "Stable", "Disabled", "Not Active"].includes(editablePatient.clinicalStatus) ? editablePatient.clinicalStatus : "Not Active"}
+              value={["Active", "Stable", "Disabled", "Not Active"].includes(currentPatient.clinicalStatus) ? currentPatient.clinicalStatus : "Not Active"}
               onChange={(e) => updateField("clinicalStatus", e.target.value)}
             >
               <option value="Active">{t('active')}</option>
@@ -432,7 +403,7 @@ export default function PatientDetailsPage({
             <span className="details-label">{t('labelCareDiscipline')}</span>
             <select
               className="inline-input status-select"
-              value={editablePatient.primaryCareDiscipline || ""}
+              value={currentPatient.primaryCareDiscipline || ""}
               onChange={(e) => updateField("primaryCareDiscipline", e.target.value)}
             >
               <option value="">{t('disciplineNotSet')}</option>
@@ -552,8 +523,8 @@ export default function PatientDetailsPage({
           )}
 
           <PatientAppointments
-            patient={editablePatient}
-            patientFullName={buildFullName(editablePatient)}
+            patient={currentPatient}
+            patientFullName={buildFullName(currentPatient)}
             isAdmin={false}
             onOpenAppointment={apptDrawer.openEdit}
           />
@@ -636,20 +607,24 @@ export default function PatientDetailsPage({
           </div>
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('historyTitle')} subtitle={historySubtitle} defaultOpen={false}>
+        <CollapsibleBlock title={t('historyTitle')} subtitle={historySubtitle}
+          open={quickSectionOpen.history} onOpenChange={open => changeQuickSection("history", open)}
+          headerRef={node => { sectionHeaders.current.history = node; }}>
           <PatientHistory
-            patient={editablePatient}
-            history={editablePatient.history || []}
-            onChangeHistory={updateHistory}
+            patient={currentPatient}
+            history={currentPatient.history || []}
+            onMutateHistory={updateHistory}
             selectedIds={selectedHistoryIds}
             onToggleSelected={toggleHistorySelected}
           />
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('carePlanTitle')} subtitle={t('goalsAndExercises')} defaultOpen={false}>
+        <CollapsibleBlock title={t('carePlanTitle')} subtitle={t('goalsAndExercises')}
+          open={quickSectionOpen.carePlan} onOpenChange={open => changeQuickSection("carePlan", open)}
+          headerRef={node => { sectionHeaders.current.carePlan = node; }}>
           <CarePlanSection
-            patient={editablePatient}
-            onUpdatePatient={updatePatient}
+            patient={currentPatient}
+            onPatchPatient={patchPatient}
             onSaveCarePlanEntry={handleSaveCarePlanEntry}
           />
         </CollapsibleBlock>
@@ -658,36 +633,35 @@ export default function PatientDetailsPage({
           <PatientDocuments patientKey={medplumPatientId} />
         </CollapsibleBlock>
 
-        <CollapsibleBlock title={t('reportsTitle')} subtitle={reportsSubtitle} defaultOpen={false}>
+        <CollapsibleBlock title={t('reportsTitle')} subtitle={reportsSubtitle}
+          open={quickSectionOpen.reports} onOpenChange={open => changeQuickSection("reports", open)}
+          headerRef={node => { sectionHeaders.current.reports = node; }}>
           <AttachReports
-            patient={editablePatient}
-            patientId={editablePatient.idNumber}
-            existingReports={editablePatient.reports || []}
+            patient={currentPatient}
+            patientId={currentPatient.idNumber}
+            existingReports={currentPatient.reports || []}
             onDeleteReport={handleDeleteReport}
             selectedEntries={selectedHistoryEntries}
             onClearSelected={clearSelectedHistory}
             totalHistoryCount={historyCount}
             medplumPatientId={medplumPatientId}
             onSaveReportEntry={(entry) => {
-              const patientId = editablePatient?.idNumber;
-              if (!patientId) return;
+              const patientId = currentPatient?.idNumber;
+              if (!patientId) return false;
 
-              handleSelectPatient?.(patientId);
-
+              // Propagate the durable-save result to the report editor.
               if (typeof handleSaveReportEntry === "function") {
-                handleSaveReportEntry(patientId, entry);
-                return;
+                return handleSaveReportEntry(patientId, entry);
               }
 
-              const current = Array.isArray(editablePatient.history) ? editablePatient.history : [];
-              const existingIndex = current.findIndex(
-                (x) => String(x?.id || "") === String(entry?.id || "")
-              );
-              const next =
-                existingIndex >= 0
-                  ? current.map((x, idx) => (idx === existingIndex ? entry : x))
+              return updateHistory(current => {
+                const existingIndex = current.findIndex(
+                  x => String(x?.id || "") === String(entry?.id || "")
+                );
+                return existingIndex >= 0
+                  ? current.map((x, idx) => idx === existingIndex ? entry : x)
                   : [entry, ...current];
-              updateHistory(next);
+              });
             }}
           />
         </CollapsibleBlock>
@@ -702,17 +676,20 @@ export default function PatientDetailsPage({
               onChange={(e) => {
                 const id = e.target.value;
                 if (!id) return;
-                const current = Array.isArray(editablePatient.allowedTherapists)
-                  ? editablePatient.allowedTherapists
-                  : [];
-                if (current.includes(id)) return;
-                updatePatient({ ...editablePatient, allowedTherapists: [...current, id] });
+                patchPatient(patient => {
+                  const current = Array.isArray(patient.allowedTherapists) ? patient.allowedTherapists : [];
+                  return current.includes(id) ? {} : { allowedTherapists: [...current, id] };
+                });
                 e.target.value = "";
               }}
             >
-              <option value="">-- select therapist --</option>
+              <option value="">{t('selectTherapist')}</option>
               {therapists
-                .filter((t) => t.idNumber !== editablePatient.therapistId)
+                .filter((therapist) => therapist.idNumber &&
+                  therapist.idNumber !== currentPatient.therapistId &&
+                  therapist.active !== false &&
+                  ["therapist", "admin"].includes(therapist.role) &&
+                  !(Array.isArray(currentPatient.allowedTherapists) && currentPatient.allowedTherapists.includes(therapist.idNumber)))
                 .map((t) => (
                   <option key={t.idNumber} value={t.idNumber}>
                     {t.fullName} ({t.username})
@@ -721,21 +698,22 @@ export default function PatientDetailsPage({
             </select>
           </div>
           <div className="therapist-list">
-            {Array.isArray(editablePatient.allowedTherapists) &&
-            editablePatient.allowedTherapists.length > 0 ? (
-              editablePatient.allowedTherapists.map((tid) => {
-                const t = therapists.find((x) => x.idNumber === tid);
+            {Array.isArray(currentPatient.allowedTherapists) &&
+            currentPatient.allowedTherapists.length > 0 ? (
+              currentPatient.allowedTherapists.map((tid) => {
+                const sharedTherapist = therapists.find((x) => x.idNumber === tid);
                 return (
                   <div key={tid} className="details-row-inline therapist-list-item">
                     <span className="details-value">
-                      {t ? `${t.fullName} (${t.username})` : tid}
+                      {sharedTherapist ? `${sharedTherapist.fullName} (${sharedTherapist.username})` : tid}
                     </span>
                     <button
                       type="button"
                       className="patients-toolbar-button"
                       onClick={() => {
-                        const next = editablePatient.allowedTherapists.filter((x) => x !== tid);
-                        updatePatient({ ...editablePatient, allowedTherapists: next });
+                        patchPatient(patient => ({
+                          allowedTherapists: (patient.allowedTherapists || []).filter(x => x !== tid),
+                        }));
                       }}
                     >
                       {t('removeTherapist')}

@@ -112,3 +112,9 @@
     min-width: 210px;
   }
 }
+
+@media (max-width: 680px) {
+  .careplan-actions > .header-chip-btn, .careplan-actions .export-dropdown > button,
+  .careplan-actions .export-menu-item { min-height: 44px; min-width: 44px; }
+  .careplan-summary-item { flex-wrap: wrap; overflow-wrap: anywhere; }
+}

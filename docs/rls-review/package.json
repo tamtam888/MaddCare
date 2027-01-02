@@ -1,0 +1,8 @@
+{
+  "name": "medicalcare-rls-review",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node test-rls.mjs && node test-default-acl.mjs && node test-account-deactivation.mjs && node test-account-changes.mjs && node test-account-transport.mjs && node test-invitation-dispatch.mjs && node test-backup-recovery.mjs" },
+  "dependencies": { "@electric-sql/pglite": "0.3.15" }
+}

@@ -1,5 +1,6 @@
 import { get, set } from "idb-keyval";
 import { supabase, isSupabaseConfigured } from "../lib/supabase";
+import { requirePilotIdentity, syntheticAuth } from "../lib/pilotSession";
 
 const IDB_KEY = "mc_therapists_store_v2";
 const LEGACY_LS_KEY = "mc_therapists";
@@ -213,11 +214,21 @@ async function loadFromSupabase() {
     throw new Error("Cloud sync disabled (missing configuration).");
   }
 
-  // password is intentionally excluded — use verifyTherapistCredentials() for login checks
-  const { data, error } = await supabase
-    .from(TABLE)
+  // Capture verified access before starting the request; never return stale directory data.
+  const identity = syntheticAuth ? null : requirePilotIdentity();
+  // Password is intentionally excluded.
+  let query = supabase.from(TABLE)
     .select("national_id, full_name, username, role, active, gender, work_days, phone, email, address, created_at")
     .order("created_at", { ascending: false });
+  if (!syntheticAuth) {
+    if (!identity.isAdmin && identity.role !== "system_admin") query = query.eq("national_id", identity.therapistId);
+  }
+  const { data, error } = await query;
+  if (identity) {
+    const current = requirePilotIdentity();
+    if (current.userId !== identity.userId || current.therapistId !== identity.therapistId ||
+        current.role !== identity.role) throw new Error("Directory session changed");
+  }
 
   if (error) {
     setLastError(error.message || "Failed to load from cloud.");
@@ -271,6 +282,10 @@ async function deleteFromSupabase(idNumber) {
 }
 
 export async function getAllTherapists() {
+  if (!syntheticAuth) {
+    requirePilotIdentity();
+    return sortByName(await loadFromSupabase());
+  }
   const online = typeof navigator !== "undefined" ? navigator.onLine : true;
 
   // ── Cloud path (authoritative) ────────────────────────────────────────────
@@ -295,6 +310,12 @@ export async function getAllTherapists() {
 }
 
 export async function upsertTherapist(input) {
+  if (!syntheticAuth) {
+    // Provisioning/role/password changes must be done via the trusted Auth
+    // administrator and the reviewed database policies, not the browser.
+    requirePilotIdentity();
+    throw new Error("Account changes require the secure administrator workflow.");
+  }
   const next = normalizeTherapistRecord(input);
   const id = normalizeDigits(next.idNumber);
   if (!isValidIdNumber(id)) throw new Error("Therapist ID number must be 9 digits.");
@@ -332,6 +353,10 @@ export async function upsertTherapist(input) {
 }
 
 export async function deleteTherapist(idNumber) {
+  if (!syntheticAuth) {
+    requirePilotIdentity();
+    throw new Error("Account removal requires the secure administrator workflow.");
+  }
   const id = normalizeDigits(idNumber);
   if (!isValidIdNumber(id)) return true;
 
@@ -356,6 +381,7 @@ export async function deleteTherapist(idNumber) {
  * Falls back to local IDB (cached data) when Supabase is unreachable.
  */
 export async function verifyTherapistCredentials(username, password) {
+  if (!syntheticAuth) return null;
   const uName = normalizeString(username).toLowerCase();
   const pwd   = normalizeString(password);
 
@@ -369,8 +395,6 @@ export async function verifyTherapistCredentials(username, password) {
       const { data: rows, error: e1 } = await supabase
         .rpc("verify_therapist_login", { p_username: uName, p_password: pwd });
 
-      console.log('[auth] checking username:', uName);
-      console.log('[auth] Supabase found user:', rows?.length ? 'yes' : 'no');
       if (!e1) {
         const match = rows?.[0] ?? null;
         if (match) return fromSupabaseRow(match);
@@ -378,7 +402,7 @@ export async function verifyTherapistCredentials(username, password) {
         return null;
       }
       // e1 truthy = Supabase infrastructure error — fall through to IDB
-      console.warn('[auth] Supabase error, falling back to IDB:', e1.message);
+      if (import.meta.env.DEV) console.warn('[auth] Cloud login unavailable; attempting offline fallback.');
     } catch {
       // Network error — fall through to local IDB cache
     }
@@ -396,27 +420,29 @@ export async function verifyTherapistCredentials(username, password) {
   return match || null;
 }
 
-/**
- * Ensures the hardcoded admin account exists in Supabase.
- * Called on LoginPage mount so no manual SQL is required.
- * Always overwrites password so the pilot credential is deterministic.
- */
-export async function bootstrapAdminIfNeeded() {
-  if (!isSupabaseConfigured) return;
-  try {
-    const { error } = await supabase.from(TABLE).upsert(
-      {
-        username: 'admin',
-        password: '15951595',
-        role: 'admin',
-        active: true,
-        full_name: 'System Admin',
-        national_id: '000000000',
-      },
-      { onConflict: 'national_id' }
-    );
-    if (error) console.warn('[bootstrap] admin upsert skipped:', error.message);
-  } catch {
-    // Non-blocking -- do not prevent login page from rendering
+// Remove obsolete password fields from legacy browser profile caches without
+// touching clinical data or other profile fields. Never use these for login.
+export async function purgeLegacyCredentialCache() {
+  if (syntheticAuth) return;
+  const sanitize = records => records.map(record => {
+    if (!record || typeof record !== "object" || !Object.hasOwn(record, "password")) return record;
+    const copy = { ...record };
+    delete copy.password;
+    return copy;
+  });
+  for (const key of [IDB_KEY, LEGACY_IDB_KEY]) {
+    try {
+      const records = await get(key);
+      if (Array.isArray(records) && records.some(r => r && Object.hasOwn(r, "password"))) {
+        await set(key, sanitize(records));
+      }
+    } catch { /* legacy cache remains inaccessible to login regardless */ }
   }
+  try {
+    const raw = localStorage.getItem(LEGACY_LS_KEY);
+    if (raw) {
+      const records = JSON.parse(raw);
+      if (Array.isArray(records)) localStorage.setItem(LEGACY_LS_KEY, JSON.stringify(sanitize(records)));
+    }
+  } catch { /* no cache-based login permitted */ }
 }

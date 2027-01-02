@@ -10,6 +10,8 @@
 /* Page wrapper */
 .privacy-gate-page {
   min-height: 100vh;
+  min-height: 100dvh;
+  box-sizing: border-box;
   display: grid;
   place-items: center;
   padding: 28px 16px;
@@ -21,6 +23,8 @@
 /* Card */
 .privacy-gate-card {
   width: min(580px, 100%);
+  box-sizing: border-box;
+  min-width: 0;
   background: rgba(255, 255, 255, 0.92);
   border: 1px solid rgba(0, 0, 0, 0.06);
   border-radius: 20px;
@@ -53,7 +57,9 @@
   font-size: 13px;
   font-weight: 700;
   color: rgba(17, 24, 39, 0.45);
-  padding: 2px 5px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 2px 8px;
   border-radius: 6px;
   transition: color 0.12s ease;
 }
@@ -151,6 +157,7 @@
 /* Checkbox row */
 .privacy-gate-checkbox-label {
   display: flex;
+  flex-direction: row; /* Follows the inherited language direction. */
   align-items: flex-start;
   gap: 10px;
   cursor: pointer;
@@ -167,15 +174,11 @@
   background: rgba(168, 85, 247, 0.07);
 }
 
-.privacy-gate-card--rtl .privacy-gate-checkbox-label {
-  flex-direction: row-reverse;
-}
-
 .privacy-gate-checkbox {
   flex-shrink: 0;
   width: 17px;
   height: 17px;
-  margin-top: 2px;
+  margin: 2px 0 0;
   accent-color: #7c3aed;
   cursor: pointer;
 }
@@ -221,7 +224,7 @@
 }
 
 .privacy-gate-exit {
-  height: 42px;
+  min-height: 44px;
   border-radius: 999px;
   border: 1.5px solid rgba(17, 24, 39, 0.18);
   background: transparent;
@@ -235,6 +238,14 @@
 .privacy-gate-exit:hover {
   border-color: rgba(17, 24, 39, 0.38);
   color: rgba(17, 24, 39, 0.82);
+}
+
+.privacy-gate-lang-btn:focus-visible,
+.privacy-gate-checkbox:focus-visible,
+.privacy-gate-continue:focus-visible,
+.privacy-gate-exit:focus-visible {
+  outline: 2px solid #7c3aed;
+  outline-offset: 3px;
 }
 
 /* Responsive (mobile) */
@@ -257,7 +268,12 @@
   .privacy-gate-confirm-intro,
   .privacy-gate-point,
   .privacy-gate-checkbox-text {
-    font-size: 12.5px;
+    font-size: 14px;
+  }
+
+  .privacy-gate-checkbox {
+    width: 20px;
+    height: 20px;
   }
 
   .privacy-gate-continue {
@@ -266,7 +282,7 @@
   }
 
   .privacy-gate-exit {
-    height: 38px;
+    min-height: 44px;
     font-size: 13px;
   }
 }

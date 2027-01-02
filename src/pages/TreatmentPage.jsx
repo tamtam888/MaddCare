@@ -1,5 +1,5 @@
 // src/pages/TreatmentPage.jsx
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLanguage } from "../i18n/LanguageContext";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import RecordAudio from "../components/RecordAudio";
@@ -29,13 +29,25 @@ function getGenderClass(p) {
   return "other";
 }
 
-export default function TreatmentPage({ patients = [], onSaveTranscription }) {
+export default function TreatmentPage({ patients = [], onSaveTranscription, onDraftStateChange, draftCache }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const { t } = useLanguage();
   const [search, setSearch] = useState("");
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const handleDraftState = useCallback((dirty) => {
+    setHasUnsavedDraft(dirty);
+    onDraftStateChange?.(dirty);
+  }, [onDraftStateChange]);
+
+  const confirmLeave = () => !hasUnsavedDraft || window.confirm(t("visitUnsavedConfirm"));
 
   const patientId = String(params.get("patientId") || "").trim();
+  const activePatient = useRef(null);
+  useEffect(() => {
+    activePatient.current = patientId;
+    return () => { activePatient.current = null; };
+  }, [patientId]);
 
   const selectedPatient = useMemo(() => {
     if (!patientId) return null;
@@ -59,12 +71,20 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
   };
 
   const clearPatient = () => {
+    if (!confirmLeave()) return;
     setParams({});
   };
 
-  const handleSave = (payload) => {
-    if (typeof onSaveTranscription === "function") onSaveTranscription(payload);
-    if (patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
+  const handleSave = async (payload) => {
+    if (!patientId || String(payload?.patientId || "").trim() !== patientId ||
+        typeof onSaveTranscription !== "function") return false;
+    const saved = await onSaveTranscription(payload);
+    if (saved !== true) return false;
+    return true;
+  };
+
+  const handleSaved = () => {
+    if (activePatient.current === patientId) navigate(`/patients/${encodeURIComponent(patientId)}`);
   };
 
   // ── No patient selected — show search list ────────────────────────────────
@@ -81,36 +101,36 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
         </div>
 
         <div className="treatment-search-wrapper">
-          <div className="treatment-search-icon">🔍</div>
+          <div className="treatment-search-icon" aria-hidden="true">🔍</div>
           <input
             className="treatment-search-input"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
+            aria-label={t('treatmentSearchPlaceholder')}
             placeholder={t('treatmentSearchPlaceholder')}
-            autoFocus
           />
         </div>
 
         <div className="treatment-list">
-          {(filtered || []).map((p) => {
+          {(filtered || []).map((p, index) => {
             const id = getPatientKey(p);
             const name = getPatientName(p);
             const initials = getInitials(p);
             const genderClass = getGenderClass(p);
 
             return (
-              <div key={id || `${name}_${Math.random()}`} className="treatment-item">
+              <div key={id || `${name}_${index}`} className="treatment-item">
                 <div className="treatment-item-left">
                   <div className={`treatment-avatar treatment-avatar-${genderClass}`}>{initials}</div>
 
                   <div className="treatment-item-text">
                     <div className="treatment-item-name">{name}</div>
-                    <div className="treatment-item-meta">{id ? `ID ${id}` : t('noId')}</div>
+                    <div className="treatment-item-meta">{id ? <>{t('labelId')}: <bdi>{id}</bdi></> : t('noId')}</div>
                   </div>
                 </div>
 
                 <div className="treatment-item-right">
-                  <button type="button" className="treatment-start-btn" onClick={() => openPatient(p)}>
+                  <button type="button" className="treatment-start-btn" disabled={!id} onClick={() => openPatient(p)}>
                     {t('startSession')}
                   </button>
                 </div>
@@ -139,7 +159,7 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
         <div className="treatment-header-text">
           <h1 className="treatment-title">{t('treatmentSession')}</h1>
           <p className="treatment-subtitle">
-            {name}{patientId ? ` · ID ${patientId}` : ""}
+            {name}{patientId && <> · {t('labelId')}: <bdi>{patientId}</bdi></>}
           </p>
           <p className="treatment-hint">
             {t('treatmentHint')}
@@ -154,14 +174,14 @@ export default function TreatmentPage({ patients = [], onSaveTranscription }) {
           <button
             type="button"
             className="patients-toolbar-button"
-            onClick={() => navigate(`/patients/${encodeURIComponent(patientId)}`)}
+            onClick={() => { if (confirmLeave()) navigate(`/patients/${encodeURIComponent(patientId)}`); }}
           >
             {t('backToPatient')}
           </button>
         </div>
       </div>
 
-      <RecordAudio selectedPatient={selectedPatient} onSaveTranscription={handleSave} />
+      <RecordAudio key={JSON.stringify([patientId, selectedPatient.id ?? patientId])} selectedPatient={selectedPatient} onSaveTranscription={handleSave} onSaved={handleSaved} onDraftStateChange={handleDraftState} draftCache={draftCache} />
     </div>
   );
 }

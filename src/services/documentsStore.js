@@ -1,11 +1,13 @@
+import { captureLocalMediaScope } from "../utils/localMediaScope.js";
+
 const DB_NAME = "medicalcare_documents_v1";
 const DB_VERSION = 1;
 const STORE_DOCS = "documents";
 const STORE_BLOBS = "document_blobs";
 
-function openDB() {
+function openDB(scope) {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = indexedDB.open(scope.databaseName(DB_NAME), DB_VERSION);
 
     req.onupgradeneeded = (e) => {
       const db = e.target.result;
@@ -48,19 +50,35 @@ export function inferDocKind(meta) {
   return "file";
 }
 
+// One transaction per operation; return results only while the captured
+// account is still current and always release the database connection.
+async function transact(stores, mode, patientKey, execute) {
+  const scope = captureLocalMediaScope();
+  if (typeof patientKey !== "string" || !patientKey.trim()) {
+    throw new Error("Document patient key required");
+  }
+  const db = await openDB(scope);
+  try {
+    scope.assertCurrent();
+    const result = await new Promise((resolve, reject) => {
+      const tx = db.transaction(stores, mode);
+      let value;
+      tx.oncomplete = () => resolve(value);
+      tx.onabort = tx.onerror = () => reject(tx.error || new Error("Local document operation failed"));
+      try { execute(tx, result => { value = result; }, scope); }
+      catch (error) { tx.abort(); reject(error); }
+    });
+    scope.assertCurrent();
+    return result;
+  } finally { db.close(); }
+}
+
 export async function listDocuments(patientKey) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_DOCS, "readonly");
-    const index = tx.objectStore(STORE_DOCS).index("patientKey");
-    const req = index.getAll(patientKey);
-    req.onsuccess = (e) => {
-      const rows = (e.target.result || []).sort(
-        (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
-      );
-      resolve(rows);
-    };
-    req.onerror = (e) => reject(e.target.error);
+  return transact(STORE_DOCS, "readonly", patientKey, (tx, done) => {
+    const req = tx.objectStore(STORE_DOCS).index("patientKey").getAll(patientKey);
+    req.onsuccess = () => done((req.result || []).sort(
+      (a, b) => new Date(b.createdAt) - new Date(a.createdAt)
+    ));
   });
 }
 
@@ -74,36 +92,37 @@ export async function addDocument(patientKey, file) {
     size: file.size,
     createdAt: new Date().toISOString(),
   };
-
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_DOCS, STORE_BLOBS], "readwrite");
-    tx.oncomplete = () => resolve(meta);
-    tx.onerror = (e) => reject(e.target.error);
-
+  return transact([STORE_DOCS, STORE_BLOBS], "readwrite", patientKey, (tx, done) => {
     tx.objectStore(STORE_DOCS).add(meta);
     tx.objectStore(STORE_BLOBS).add({ id, blob: file });
+    done(meta);
   });
 }
 
-export async function deleteDocument(docId) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction([STORE_DOCS, STORE_BLOBS], "readwrite");
-    tx.oncomplete = () => resolve();
-    tx.onerror = (e) => reject(e.target.error);
-
-    tx.objectStore(STORE_DOCS).delete(docId);
-    tx.objectStore(STORE_BLOBS).delete(docId);
+// A document ID is not proof that it belongs to the selected patient.
+// Check the metadata and access the blob within the same IDB transaction.
+export async function deleteDocument(docId, patientKey) {
+  return transact([STORE_DOCS, STORE_BLOBS], "readwrite", patientKey, (tx, done, scope) => {
+    const docs = tx.objectStore(STORE_DOCS);
+    const req = docs.get(docId);
+    req.onsuccess = () => {
+      if (!scope.isCurrent()) { tx.abort(); return; }
+      if (req.result?.patientKey !== patientKey) { done(false); return; }
+      docs.delete(docId);
+      tx.objectStore(STORE_BLOBS).delete(docId);
+      done(true);
+    };
   });
 }
 
-export async function getDocumentBlob(docId) {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_BLOBS, "readonly");
-    const req = tx.objectStore(STORE_BLOBS).get(docId);
-    req.onsuccess = (e) => resolve(e.target.result?.blob ?? null);
-    req.onerror = (e) => reject(e.target.error);
+export async function getDocumentBlob(docId, patientKey) {
+  return transact([STORE_DOCS, STORE_BLOBS], "readonly", patientKey, (tx, done, scope) => {
+    const req = tx.objectStore(STORE_DOCS).get(docId);
+    req.onsuccess = () => {
+      if (!scope.isCurrent()) { tx.abort(); return; }
+      if (req.result?.patientKey !== patientKey) { done(null); return; }
+      const blob = tx.objectStore(STORE_BLOBS).get(docId);
+      blob.onsuccess = () => done(blob.result?.blob ?? null);
+    };
   });
 }

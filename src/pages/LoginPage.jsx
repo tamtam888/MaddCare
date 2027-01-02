@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { INVITE_PROOF_PATH, inviteProofEnabled, ROLE_SIGNOUT_PATH, roleSignoutEnabled } from "../lib/pilotInviteAcceptance";
+import { useMemo, useState } from "react";
 import { Eye, EyeOff } from "lucide-react";
+import { signInPilot, syntheticAuth } from "../lib/pilotSession.js";
 import { verifyTherapistCredentials } from "../therapists/therapistsStore";
 import { useLanguage } from "../i18n/LanguageContext";
 import "./LoginPage.css";
@@ -20,8 +21,7 @@ function digitsOnly(value) {
 }
 
 export default function LoginPage() {
-  const navigate = useNavigate();
-  const { t, lang, setLang } = useLanguage();
+  const { t, lang, dir, setLang } = useLanguage();
 
   const [fullName, setFullName] = useState("");
   const [idNumber, setIdNumber] = useState("");
@@ -38,27 +38,36 @@ export default function LoginPage() {
     setError("");
 
     const username = normalize(fullName);
-    const password = normalize(idNumber);
+    const password = idNumber;
 
     if (!username || !password) {
-      setError("Please enter your username and password.");
+      setError("loginMissingCredentials");
       return;
     }
 
     setSubmitting(true);
 
     try {
+      if (!syntheticAuth) {
+        if (!await signInPilot(username, password)) {
+          setError("loginInvalidCredentials");
+          return;
+        }
+        window.location.replace("/dashboard");
+        return;
+      }
+      // Synthetic fixture login only; never used by the normal pilot build.
       // All logins — including admin — go through the Supabase RPC.
       // The role (therapist / admin) is determined from the returned DB record.
       const match = await verifyTherapistCredentials(username, password);
 
       if (!match) {
-        setError("Username or password is incorrect.");
+        setError("loginInvalidCredentials");
         return;
       }
 
       if (match?.active === false) {
-        setError("This account is currently inactive. Please contact the admin.");
+        setError("loginInactiveAccount");
         return;
       }
 
@@ -69,25 +78,26 @@ export default function LoginPage() {
         localStorage.setItem(ROLE_KEY, resolvedRole);
         localStorage.setItem(THERAPIST_ID_KEY, digitsOnly(match.idNumber || match.id));
         localStorage.setItem(DISPLAY_NAME_KEY, normalize(match.fullName));
-      } catch {}
+      } catch { /* Preserve login fallback. */ }
 
       window.location.replace("/dashboard");
     } catch (err) {
       if (import.meta.env.DEV) console.error("Login failed:", err);
-      setError("Login failed. Please try again.");
+      setError("loginFailed");
     } finally {
       setSubmitting(false);
     }
   };
 
   return (
-    <div className="login-page">
+    <div className="login-page" dir={dir}>
       <div className="login-card">
         <div className="login-lang-toggle">
           <button
             type="button"
             className={`login-lang-btn${lang === 'en' ? ' active' : ''}`}
             onClick={() => setLang('en')}
+            aria-pressed={lang === 'en'}
           >
             English
           </button>
@@ -96,6 +106,7 @@ export default function LoginPage() {
             type="button"
             className={`login-lang-btn${lang === 'he' ? ' active' : ''}`}
             onClick={() => setLang('he')}
+            aria-pressed={lang === 'he'}
           >
             עברית
           </button>
@@ -113,15 +124,16 @@ export default function LoginPage() {
         <form className="login-form" onSubmit={handleSubmit}>
           <div className="login-field">
             <label className="login-label" htmlFor="login_full_name">
-              {t('loginUsername')}
+              {t(syntheticAuth ? 'loginUsername' : 'loginEmail')}
             </label>
             <input
               id="login_full_name"
               className="login-input"
               value={fullName}
               onChange={(e) => setFullName(e.target.value)}
-              placeholder={t('loginUsername')}
+              placeholder={t(syntheticAuth ? 'loginUsername' : 'loginEmail')}
               autoComplete="username"
+              type={syntheticAuth ? "text" : "email"}
             />
           </div>
 
@@ -143,19 +155,22 @@ export default function LoginPage() {
                 type="button"
                 className="login-password-toggle"
                 onClick={() => setShowPassword((v) => !v)}
-                aria-label={showPassword ? "Hide password" : "Show password"}
+                aria-label={t(showPassword ? "loginHidePassword" : "loginShowPassword")}
+                aria-controls="login_id_number"
               >
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
           </div>
 
-          {error ? <div className="login-error">{error}</div> : null}
+          {error ? <div className="login-error" role="alert">{t(error)}</div> : null}
 
           <button type="submit" className="login-submit" disabled={!canSubmit}>
             {submitting ? t('signingIn') : t('signIn')}
           </button>
         </form>
+        {roleSignoutEnabled(syntheticAuth)&&<div className="login-form"><a href={ROLE_SIGNOUT_PATH}>{lang==="he"?"אימות והתנתקות לאחר שינוי הרשאה":"Verify and sign out after a role change"}</a></div>}
+        {inviteProofEnabled(syntheticAuth)&&<div className="login-form"><a href={INVITE_PROOF_PATH}>{lang==="he"?"אימות התחברות לחשבון חדש":"Verify sign-in for a new account"}</a></div>}
       </div>
     </div>
   );

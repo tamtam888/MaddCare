@@ -1,0 +1,93 @@
+name: Pilot refactor verification
+on:
+  push:
+    branches: [fix/pilot-data-persistence-20261203, feat/pilot-mobile-workflow-20261225, fix/pilot-sync-stability-20261227, fix/pilot-auth-security-20261227, fix/pilot-rls-isolation-20261227]
+  pull_request:
+    branches: [pilot-therapists-v1]
+permissions:
+  contents: read
+concurrency:
+  group: pilot-verification-${{ github.event.pull_request.head.sha || github.sha }}
+  cancel-in-progress: false
+jobs:
+  verify:
+    # The dedicated branch already has a push run for the identical source commit.
+    # Keep PR checks for other branches.
+    if: github.event_name != 'pull_request' || github.head_ref != 'fix/pilot-data-persistence-20261203' || github.event.pull_request.head.repo.full_name != github.repository
+    # Pin a runner supported by the locked Playwright version.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - name: Install locked AI proxy dependencies and verify safe HTTP errors
+        run: |
+          npm ci --prefix server --ignore-scripts
+          node --test server/verify-http-safety.mjs server/verify-ai-rate-limit.mjs server/verify-ai-revocation.mjs server/verify-ai-payload.mjs
+      - name: ESLint (zero warnings)
+        run: npm run lint -- --max-warnings 0
+        if: ${{ !cancelled() }}
+      - run: npm run test:run
+        if: ${{ !cancelled() }}
+      - run: npm run build
+        if: ${{ !cancelled() }}
+      - name: Verify isolated therapist RLS policies (synthetic PostgreSQL only)
+        if: ${{ !cancelled() && hashFiles('docs/rls-review/package-lock.json') != '' }}
+        run: |
+          npm ci --prefix docs/rls-review --ignore-scripts
+          npm test --prefix docs/rls-review
+          REQUIRE_HANDOFF_DB=1 npm exec -- vitest run docs/maddvideo-review/handoff.test.js
+          node docs/rls-review/verify-live-isolation.mjs
+          node --test docs/maddvideo-review/verify-handoff-http.mjs docs/maddvideo-review/verify-media-read.mjs docs/maddvideo-review/verify-media-upload.mjs docs/maddvideo-review/verify-upload-stage.mjs docs/maddvideo-review/verify-media-http.mjs docs/maddvideo-review/verify-media-client.mjs
+      - name: Install Chromium for isolated smoke tests
+        run: npx playwright install --with-deps chromium
+      - name: Verify account-local media in real IndexedDB (synthetic data only)
+        run: |
+          VITE_SUPABASE_URL= VITE_SUPABASE_ANON_KEY= VITE_AI_SERVER_URL= npm run dev -- --mode media-isolation-test > /tmp/pilot-media-test.log 2>&1 &
+          MEDIA_PID=$!
+          trap 'kill "$MEDIA_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://localhost:5173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://localhost:5173/ > /dev/null
+          npx playwright test tests/pilot-local-media.spec.js --project=chromium --reporter=line --retries=0
+      - name: Verify secure production build rejects forged local identities
+        run: |
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-auth-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          npx playwright test tests/pilot-auth-security.spec.js --project=chromium --reporter=line --retries=0
+      - name: Build synthetic fixtures (no clinical configuration)
+        run: npm run build -- --mode synthetic-test
+      - name: Smoke-test isolated synthetic build (no live services)
+        run: |
+          ./node_modules/.bin/vite preview --host 127.0.0.1 --port 4173 --strictPort > /tmp/pilot-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          trap 'kill "$PREVIEW_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:4173/ > /dev/null; then break; fi
+            sleep 1
+          done
+          curl --fail --silent http://127.0.0.1:4173/ > /dev/null
+          npx playwright test tests/pilot-smoke.spec.js --project=chromium --reporter=line --retries=0
+      - name: Audit production dependencies
+        run: npm audit --omit=dev
+        if: ${{ !cancelled() }}
+      - name: Audit AI proxy dependencies
+        run: npm audit --prefix server --omit=dev
+        if: ${{ !cancelled() }}
+      - name: Audit all dependencies
+        run: npm audit
+        if: ${{ !cancelled() }}

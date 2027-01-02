@@ -255,3 +255,63 @@
   margin: 0.25rem 0 0.1rem;
   line-height: 1.4;
 }
+
+/* The source and its editable AI draft remain visible together on wide screens. */
+.reports-review-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.reports-review-source,
+.reports-review-draft {
+  min-width: 0;
+}
+.reports-review-grid label {
+  font-weight: 600;
+  font-size: 0.88rem;
+}
+.reports-review-approval {
+  margin-top: 10px;
+  padding: 12px;
+  border: 1px solid rgba(143, 110, 255, 0.22);
+  border-radius: 12px;
+}
+.reports-review-approval p {
+  margin: 0 0 8px;
+  line-height: 1.4;
+}
+.reports-review-approval label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.reports-review-approval input {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+@media (max-width: 720px) {
+  .reports-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.reports-surface, .reports-top-left, .reports-review-source, .reports-review-draft {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.reports-surface p, .reports-surface label { overflow-wrap: anywhere; }
+.reports-json-preview { min-height: 180px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.reports-review-approval label { min-height: 44px; align-items: center; }
+.reports-review-approval input { width: 22px; height: 22px; }
+@media (max-width: 720px) {
+  .reports-top { flex-wrap: wrap; }
+  .reports-top-left, .reports-actions-row { width: 100%; min-width: 0; }
+  .reports-surface .reports-pill { min-height: 44px; min-width: 44px; max-width: 100%; white-space: normal; }
+  .reports-actions-row .reports-pill, .reports-actions-bottom .reports-pill { flex: 1 1 auto; }
+  .reports-textarea { font-size: 16px; line-height: 1.5; }
+  .reports-textarea-patient { min-height: 112px; }
+  .reports-review-source .reports-textarea-report { min-height: 200px; }
+  .reports-textarea-report { min-height: 220px; }
+}

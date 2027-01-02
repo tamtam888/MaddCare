@@ -258,3 +258,29 @@
   background: rgba(216, 74, 90, 0.08);
   border-color: rgba(216, 74, 90, 0.55);
 }
+
+/* Keep clinical goal text and editing actions readable on narrow screens. */
+.careplan-goals, .careplan-goal-item, .careplan-goals-field { min-width: 0; }
+.careplan-goal-title, .careplan-goal-notes, .careplan-goal-pill { overflow-wrap: anywhere; }
+.careplan-goal-item::before { inset: 0; inset-inline-end: auto; }
+.careplan-goals-modal-overlay { box-sizing: border-box; overflow-y: auto; }
+.careplan-goals-modal { box-sizing: border-box; max-height: calc(100dvh - 32px); overflow-y: auto; }
+.careplan-goals-field input, .careplan-goals-field select, .careplan-goals-field textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+}
+.careplan-goals-error { color: #b42318; margin: 0; overflow-wrap: anywhere; }
+.careplan-goal-btn:disabled { opacity: .55; cursor: not-allowed; }
+@media (max-width: 680px) {
+  .careplan-goals-header { flex-wrap: wrap; }
+  .careplan-goals .header-chip-btn, .careplan-goal-btn, .careplan-goals-modal-close {
+    min-height: 44px; min-width: 44px;
+  }
+  .careplan-goal-actions, .careplan-goals-actions-row { flex-wrap: wrap; }
+  .careplan-goal-actions button, .careplan-goals-actions-row button { flex: 1 1 auto; }
+  .careplan-goals-field input, .careplan-goals-field select, .careplan-goals-field textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+}

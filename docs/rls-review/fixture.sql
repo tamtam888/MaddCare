@@ -1,0 +1,26 @@
+-- Disposable PostgreSQL fixture. Never apply to a real Supabase project.
+create role anon noinherit;
+create role authenticated noinherit;
+create schema auth;
+grant usage on schema auth to anon, authenticated;
+create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb $$;
+create function auth.uid() returns uuid language sql stable as $$ select nullif(auth.jwt()->>'sub','')::uuid $$;
+create table auth.users(id uuid primary key, raw_app_meta_data jsonb, email_confirmed_at timestamptz, is_anonymous boolean, banned_until timestamptz, deleted_at timestamptz);
+create table auth.sessions(id uuid primary key, user_id uuid references auth.users(id), not_after timestamptz);
+create table public.profiles(id uuid primary key default gen_random_uuid(),national_id text unique,username text,password text,role text,active boolean default true,full_name text,gender text,work_days text,phone text,email text,address text,created_at timestamp default now(),trial_start_date timestamptz,trial_end_date timestamptz);
+create table public.mc_patients(id_number text primary key,data jsonb,updated_at timestamptz,therapist_id text,allowed_therapists text[] default '{}');
+create table public.mc_intakes(id uuid primary key,patient_id text not null,therapist_id text not null,session_date date not null default current_date,discipline text not null default '',intake_data jsonb not null default '{}',status text not null default 'draft',source text not null default 'maddvideo',synced_from_idb boolean not null default false,created_at timestamptz not null default now(),updated_at timestamptz not null default now());
+create function public.set_mc_intakes_updated_at() returns trigger language plpgsql as $$ begin new.updated_at=now(); return new; end $$;
+create trigger mc_intakes_updated_at_trigger before update on public.mc_intakes for each row execute function public.set_mc_intakes_updated_at();
+create function public.verify_therapist_login(p_username text,p_password text) returns text language sql security definer as $$ select 'synthetic-legacy'::text $$;
+alter table public.profiles enable row level security;
+alter table public.mc_patients enable row level security;
+alter table public.mc_intakes enable row level security;
+create policy "anon read profiles" on public.profiles for select to public using(true);
+create policy "anon insert profiles" on public.profiles for insert to public with check(true);
+create policy "anon update profiles" on public.profiles for update to public using(true) with check(true);
+create policy "Allow all for anon" on public.mc_patients for all to public using(true) with check(true);
+create policy "anon_full_access" on public.mc_intakes for all to anon using(true) with check(true);
+grant all on public.profiles, public.mc_patients, public.mc_intakes to anon, authenticated;
+grant select(password) on public.profiles to anon, authenticated;
+grant update(role) on public.profiles to authenticated;

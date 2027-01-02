@@ -24,6 +24,9 @@ function copyInvite(therapist) {
   });
 }
 import { useLanguage } from "../i18n/LanguageContext";
+import { syntheticAuth } from "../lib/pilotSession.js";
+import { roleSignoutEnabled } from "../lib/pilotInviteAcceptance";
+import { deactivatePilotAccount, invitePilotAccount, reviewPilotInvitation, activatePilotInvitation, mayDeactivate, mayInvite, mayReview, pilotAccountActionsEnabled, pilotInvitationsEnabled, pilotActivationReviewEnabled, pilotActivationEnabled, stagePilotRoleChange, reviewPilotRoleChange, activatePilotRoleChange, mayChangeRole, mayReviewRole, pilotRoleChangesEnabled, pilotRoleActivationEnabled, pilotRoleRecoveryEnabled, recoverPilotRoleChange } from "../lib/pilotAccountActions";
 import { useAuthContext } from "../hooks/useAuthContext";
 import { getAllTherapists, upsertTherapist, deleteTherapist } from "../therapists/therapistsStore";
 import "./UsersPage.css";
@@ -314,6 +317,7 @@ function normalizeTherapistRecord(raw) {
     fullName: fullNameCandidate,
     idNumber: idNumberCandidate,
     username: normalizeString(raw?.username || ""),
+    role: ["therapist", "admin", "system_admin"].includes(raw?.role) ? raw.role : "unknown",
     password: normalizeString(raw?.password || ""),
     phone: normalizeString(raw?.phone || ""),
     address: normalizeString(raw?.address || ""),
@@ -328,8 +332,17 @@ function normalizeTherapistRecord(raw) {
 
 export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const navigate = useNavigate();
-  const { isAdmin, therapistId } = useAuthContext();
-  const { t } = useLanguage();
+  const { isAdmin, therapistId, role } = useAuthContext();
+  const canViewDirectory = isAdmin || (!syntheticAuth && role === "system_admin");
+  const { t, lang } = useLanguage();
+  const secureActions = pilotAccountActionsEnabled() && canViewDirectory;
+  const secureInvites = pilotInvitationsEnabled() && canViewDirectory;
+  const secureReview = pilotActivationReviewEnabled() && canViewDirectory;
+  const secureActivation = pilotActivationEnabled() && canViewDirectory;
+  const secureRoles = pilotRoleChangesEnabled() && role==="admin";
+  const secureRoleActivation = pilotRoleActivationEnabled() && secureRoles;
+  const secureRoleRecovery = pilotRoleRecoveryEnabled() && secureRoles;
+  const roleLabel=value=>({therapist:lang==="he"?"מטפל":"Therapist",admin:lang==="he"?"מנהל קליני":"Clinical administrator",system_admin:lang==="he"?"מנהל תפעולי":"System administrator"})[value] || (lang==="he"?"לא מזוהה":"Unknown");
 
   const [items, setItems] = useState([]);
   const [query, setQuery] = useState("");
@@ -343,7 +356,15 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   const [showPassword, setShowPassword] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
   const importFileRef = useRef(null);
+  const accountBusy = useRef(false);
+  const [accountPending,setAccountPending] = useState(false);
+  const [accountNotice,setAccountNotice] = useState(null);
+  const [accountHold,setAccountHold] = useState(false);
+  const [inviteRole,setInviteRole] = useState("therapist");
+  const [accountReview,setAccountReview] = useState(null);
+  const [nextRole,setNextRole] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -351,11 +372,12 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     (async () => {
       try {
         setLoading(true);
+        setLoadFailed(false);
         const list = await getAllTherapists();
         if (!cancelled) setItems((Array.isArray(list) ? list : []).map(normalizeTherapistRecord));
       } catch (e) {
         console.error("[UsersPage] getAllTherapists failed:", e);
-        if (!cancelled) setItems([]);
+        if (!cancelled) { setItems([]); setLoadFailed(true); }
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -367,11 +389,11 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }, []);
 
   const visibleItems = useMemo(() => {
-    if (isAdmin) return items;
+    if (canViewDirectory) return items;
     const tid = normalizeString(therapistId);
     if (!tid) return [];
     return items.filter((t) => normalizeString(t.id) === tid || normalizeString(t.idNumber) === tid);
-  }, [isAdmin, items, therapistId]);
+  }, [canViewDirectory, items, therapistId]);
 
   const filtered = useMemo(() => {
     const q = normalizeString(query).toLowerCase();
@@ -395,7 +417,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }, [visibleItems, query]);
 
   function openCreate() {
-    if (!isAdmin) return;
+    if (!isAdmin || !syntheticAuth) return;
     const next = defaultDraft();
     setMode("create");
     setDraft(next);
@@ -405,6 +427,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   function openEdit(item) {
+    if (!syntheticAuth) return;
     const next = normalizeTherapistRecord(item);
     setMode("edit");
     setDraft(next);
@@ -414,10 +437,13 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   function closeModal() {
+    if(["invite","role_change"].includes(mode)&&accountBusy.current)return;
+    if(["invite","role_change"].includes(mode))setDraft(defaultDraft());
     setIsModalOpen(false);
   }
 
   async function upsertItem(next) {
+    if (!syntheticAuth) return;
     const normalizedNext = normalizeTherapistRecord(next);
 
     setItems((prev) => {
@@ -445,7 +471,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
   }
 
   async function onDelete(id) {
-    if (!isAdmin) return;
+    if (!isAdmin || !syntheticAuth) return;
     const target = normalizeDigits(id) || normalizeString(id);
     if (!target) return;
     const ok = window.confirm("Delete this user?");
@@ -463,6 +489,153 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     } catch (e) {
       console.error("[UsersPage] deleteTherapist failed:", e);
     }
+  }
+
+  async function onDeactivate(target) {
+    if(!secureActions || accountBusy.current || accountHold || loadFailed ||
+        !mayDeactivate({role,therapistId},target))return;
+    if(!window.confirm(lang==="he" ? "להשבית את החשבון? תיקי המטופלים לא יימחקו." : "Deactivate this account? Patient records will not be deleted."))return;
+    const requestId=globalThis.crypto.randomUUID();
+    accountBusy.current=true;
+    setAccountPending(true);
+    setAccountNotice(null);setAccountReview(null);
+    try {
+      await deactivatePilotAccount({requestId,target});
+      try {
+        const list=await getAllTherapists();
+        if(!Array.isArray(list) || !list.some(item=>normalizeString(item.idNumber)===target.idNumber&&item.active===false))throw Error();
+        setItems(list.map(normalizeTherapistRecord));
+        setAccountNotice({code:"DEACTIVATED"});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);
+        setAccountNotice({code:"RELOAD_REQUIRED",requestId});
+      }
+    }catch(error){
+      const shortCodes=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"];
+      const code=shortCodes.includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId});
+    }finally{
+      accountBusy.current=false;
+      setAccountPending(false);
+    }
+  }
+
+  function openInvitation(){
+    if(!secureInvites||accountBusy.current||accountHold||loadFailed)return;
+    setDraft(defaultDraft());setInviteRole("therapist");setMode("invite");setAccountReview(null);
+    setErrors({});setIsModalOpen(true);
+  }
+
+  async function onInvite(event){
+    event.preventDefault();
+    if(!secureInvites||accountBusy.current||accountHold||loadFailed||!mayInvite({role},inviteRole))return;
+    const targetId=draft.idNumber.trim(), email=draft.email.trim(), displayName=draft.fullName.trim();
+    if(!/^\d{9}$/.test(targetId)||targetId===therapistId||items.some(item=>item.idNumber===targetId)||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||!displayName||displayName.length>120){
+      setErrors({invite:lang==="he"?"יש להזין שם, דוא״ל ומספר מזהה ייחודי בן 9 ספרות.":"Enter a name, email and unique 9-digit directory ID."});return;
+    }
+    if(!window.confirm(lang==="he"?"לשלוח הזמנה לחשבון זה? הוא יישאר חסום עד לאישור מנהל.":"Send this invitation? Access remains blocked until administrator approval."))return;
+    const requestId=globalThis.crypto.randomUUID();
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setErrors({});
+    try{
+      const state=await invitePilotAccount({requestId,targetId,requestedRole:inviteRole,email,displayName});
+      if(state!=="linked_inactive")throw Error("OUTCOME_UNKNOWN");
+      try{
+        const list=await getAllTherapists();
+        if(!Array.isArray(list)||!list.some(item=>item.idNumber===targetId&&item.active===false&&item.role===inviteRole))throw Error();
+        setItems(list.map(normalizeTherapistRecord));setAccountNotice({code:"INVITED",requestId});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);setAccountNotice({code:"INVITE_RELOAD_REQUIRED",requestId});
+      }
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId});
+    }finally{
+      setDraft(defaultDraft());setIsModalOpen(false);accountBusy.current=false;setAccountPending(false);
+    }
+  }
+
+  function openRoleChange(target){
+    if(!secureRoles||accountBusy.current||accountHold||loadFailed||!mayChangeRole({role,therapistId},target))return;
+    setDraft(target);setNextRole("");setMode("role_change");setAccountReview(null);setErrors({});setIsModalOpen(true);
+  }
+
+  async function onStageRoleChange(event){
+    event.preventDefault();
+    const target=items.find(item=>item.idNumber===draft.idNumber&&item.role===draft.role);
+    if(!secureRoles||accountBusy.current||accountHold||loadFailed||!mayChangeRole({role,therapistId},target)||
+      !["therapist","admin","system_admin"].includes(nextRole)||nextRole===target.role)return;
+    if(!window.confirm(lang==="he"?`לשנות הרשאה מ-${roleLabel(target.role)} ל-${roleLabel(nextRole)}? הגישה תוקפא עד לאישור ההפעלה.`:
+      `Change role from ${roleLabel(target.role)} to ${roleLabel(nextRole)}? Access will be suspended until activation is approved.`))return;
+    const requestId=globalThis.crypto.randomUUID();
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);
+    try{
+      const state=await stagePilotRoleChange({requestId,target,requestedRole:nextRole});
+      if(state!=="role_staged_pending_signout")throw Error("OUTCOME_UNKNOWN");
+      try{
+        const list=await getAllTherapists();
+        if(!Array.isArray(list)||!list.some(item=>item.idNumber===target.idNumber&&item.active===false&&item.role===target.role))throw Error();
+        setItems(list.map(normalizeTherapistRecord));setAccountNotice({code:"ROLE_STAGED",requestId});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);setAccountNotice({code:"ROLE_RELOAD_REQUIRED",requestId});
+      }
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId});
+    }finally{
+      setDraft(defaultDraft());setNextRole("");setIsModalOpen(false);accountBusy.current=false;setAccountPending(false);
+    }
+  }
+
+  async function onReviewInvitation(target){
+    const canRole=secureRoles&&mayReviewRole({role,therapistId},target);
+    const canInvite=secureReview&&mayReview({role,therapistId},target);
+    if(accountBusy.current||accountHold||loadFailed||(!canRole&&!canInvite))return;
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setAccountReview(null);
+    try{
+      if(canRole){
+        const review=await reviewPilotRoleChange(target);
+        if(review.state!=="not_eligible"||!canInvite){
+          setAccountReview({...review,kind:"role",targetId:target.idNumber,role:target.role,displayName:target.fullName});
+          return;
+        }
+      }
+      const review=await reviewPilotInvitation(target);
+      setAccountReview({...review,kind:"invitation",targetId:target.idNumber,role:target.role,displayName:target.fullName});
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"REVIEW_FAILED";
+      setAccountNotice({code});
+    }finally{accountBusy.current=false;setAccountPending(false);}
+  }
+
+  async function onActivateInvitation(){
+    const selected=accountReview;
+    const target=items.find(item=>item.idNumber===selected?.targetId&&item.role===selected?.role);
+    const changing=selected?.kind==="role";
+    const recovering=changing&&selected?.state==="ready_for_recovery";
+    if(accountBusy.current||accountHold||loadFailed||(!recovering&&selected?.state!=="ready_for_review")||!selected?.requestId||
+      (changing?(!(recovering?secureRoleRecovery:secureRoleActivation)||!mayReviewRole({role,therapistId},target)):(!secureActivation||!mayReview({role,therapistId},target))))return;
+    const requestedRole=changing?selected.requestedRole:target.role;
+    if(!window.confirm(recovering?(lang==="he"?`להשלים את שינוי ההרשאה שכבר אומת ל-${roleLabel(requestedRole)}?`:`Complete the verified interrupted change to ${roleLabel(requestedRole)}?`):(lang==="he"?`לאשר הפעלת חשבון בהרשאת ${roleLabel(requestedRole)}?`:`Approve activation as ${roleLabel(requestedRole)}?`)))return;
+    accountBusy.current=true;setAccountPending(true);setAccountNotice(null);setAccountReview(null);
+    try{
+      const state=recovering?await recoverPilotRoleChange({requestId:selected.requestId,target,requestedRole}):changing?await activatePilotRoleChange({requestId:selected.requestId,target,requestedRole}):await activatePilotInvitation({requestId:selected.requestId,target});
+      if(!(changing?["role_activated","already_role_changed"]:["activated","already_activated"]).includes(state))throw Error("OUTCOME_UNKNOWN");
+      try{
+        const list=await getAllTherapists();
+        if(!Array.isArray(list)||!list.some(item=>item.idNumber===target.idNumber&&item.role===requestedRole&&item.active===true))throw Error();
+        setItems(list.map(normalizeTherapistRecord));setAccountNotice({code:changing?"ROLE_ACTIVATED":"ACTIVATED"});
+      }catch{
+        setItems([]);setLoadFailed(true);setAccountHold(true);setAccountNotice({code:"ACTIVATION_RELOAD_REQUIRED",requestId:selected.requestId});
+      }
+    }catch(error){
+      const code=["AUTH_REQUIRED","FORBIDDEN","REAUTH_REQUIRED","INVALID_REQUEST","DISABLED"].includes(error?.message)?error.message:"OUTCOME_UNKNOWN";
+      if(code==="OUTCOME_UNKNOWN")setAccountHold(true);
+      setAccountNotice({code,requestId:selected.requestId});
+    }finally{accountBusy.current=false;setAccountPending(false);}
   }
 
   function onBlurNormalize(field) {
@@ -631,8 +804,8 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
     }
   };
 
-  const pageTitle = isAdmin ? t('usersTitle') : t('myProfile');
-  const pageSubtitle = isAdmin ? t('manageTherapistsSubtitle') : t('editProfileSubtitle');
+  const pageTitle = canViewDirectory ? t('usersTitle') : t('myProfile');
+  const pageSubtitle = canViewDirectory ? t('manageTherapistsSubtitle') : t('editProfileSubtitle');
 
   return (
     <div className="patients-page users-page">
@@ -640,10 +813,51 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         <div className="patients-page-header-text">
           <h1 className="patients-page-title">{pageTitle}</h1>
           <p className="patients-page-subtitle">{pageSubtitle}</p>
+          {loadFailed && <p role="alert">{lang === "he" ? "לא ניתן לאמת את רשימת המשתמשים. נסו להתחבר מחדש." : "Unable to verify the user directory. Please sign in again."}</p>}
+          {!syntheticAuth && !secureActions && <p role="status">{lang === "he" ? "ניהול החשבונות לקריאה בלבד עד לאישור תהליך ניהול מאובטח." : "Account directory is read-only until the secure administration workflow is approved."}</p>}
+          {secureActions && accountNotice && <p role={["DEACTIVATED","INVITED","ACTIVATED","ROLE_STAGED","ROLE_ACTIVATED"].includes(accountNotice.code)?"status":"alert"}>
+            {({
+              ROLE_STAGED:lang==="he"?"שינוי ההרשאה נרשם. החשבון הוקפא עד לבדיקת סטטוס ואישור הפעלה.":"Role change recorded. Account suspended until status review and activation.",
+              ROLE_RELOAD_REQUIRED:lang==="he"?"השינוי נרשם, אך מצב החשבון לא אומת. אין לנסות שוב לפני בדיקה.":"Role change recorded, but directory status could not be verified. Do not retry before reconciliation.",
+              ROLE_ACTIVATED:lang==="he"?"ההרשאה החדשה הופעלה. נדרשת התחברות חדשה.":"New role activated. A new sign-in is required.",
+              ACTIVATED:lang==="he"?"החשבון הופעל. נדרשת התחברות חדשה.":"Account activated. A new sign-in is required.",
+              ACTIVATION_RELOAD_REQUIRED:lang==="he"?"השרת אישר את הפעולה, אך החשבון לא אומת כפעיל. אין לנסות שוב לפני בדיקה.":"The server confirmed the operation, but active status could not be verified. Do not retry before reconciliation.",
+              REVIEW_FAILED:lang==="he"?"לא ניתן לאמת את מצב החשבון.":"Unable to verify account status.",
+              INVITED:lang==="he"?"ההזמנה נרשמה. החשבון ממתין להפעלה באישור מנהל.":"Invitation recorded. The account awaits administrator activation.",
+              INVITE_RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההזמנה, אך הרשימה לא אומתה. התחברו מחדש לפני פעולה נוספת.":"The server confirmed the invitation, but the directory could not be verified. Sign in again before another action.",
+              DEACTIVATED:lang==="he"?"החשבון הושבת. תיקי המטופלים נשמרו.":"Account deactivated. Patient records were preserved.",
+              RELOAD_REQUIRED:lang==="he"?"השרת אישר את ההשבתה, אך הרשימה לא אומתה. התחברו מחדש לפני שינוי נוסף.":"The server confirmed deactivation, but the directory could not be verified. Sign in again before another change.",
+              REAUTH_REQUIRED:lang==="he"?"יש להתחבר מחדש לפני שינוי הרשאות.":"Sign in again before changing access.",
+              OUTCOME_UNKNOWN:lang==="he"?"תוצאת הפעולה אינה ודאית. אין לנסות שוב לפני בדיקה.":"The outcome is uncertain. Do not retry before reconciliation.",
+            })[accountNotice.code] || (lang==="he"?"הפעולה לא אושרה.":"The action was not authorized.")}
+            {accountNotice.requestId && <> {lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountNotice.requestId}</bdi></>}
+          </p>}
+          {(secureReview||secureRoles)&&accountReview&&<div role="status">
+            <p><bdi>{accountReview.displayName}</bdi> ({roleLabel(accountReview.role)}): {({
+              not_eligible:accountReview.kind==="role"?(lang==="he"?"אין שינוי הרשאה ממתין שניתן להפעיל.":"No eligible pending role change."):(lang==="he"?"אין הזמנה ממתינה שניתן להפעיל.":"No eligible pending invitation."),
+              awaiting_confirmation:lang==="he"?"ממתין לאישור הדוא״ל.":"Awaiting email confirmation.",
+              awaiting_password_proof:lang==="he"?"ממתין לאימות התחברות בסיסמה.":"Awaiting verified password login.",
+              awaiting_session_revocation:lang==="he"?"ממתין לסיום התחברויות קודמות.":"Awaiting session revocation.",
+              ready_for_review:lang==="he"?"מוכן לאישור מנהל.":"Ready for administrator approval.",
+              ready_for_recovery:lang==="he"?"השינוי בשרת אומת. אפשר להשלים את הפעולה שנקטעה.":"Provider change verified. Interrupted activation can be completed.",
+              awaiting_recovery_signout:lang==="he"?"השינוי בשרת אומת, אך נדרשת התנתקות לפני השלמה.":"Provider change verified; sign-out required before recovery.",
+              reconciliation_required:lang==="he"?"נדרשת בדיקה לפני פעולה נוספת.":"Reconciliation required before another action.",
+            })[accountReview.state]}</p>
+            {accountReview.kind==="role"&&accountReview.requestedRole&&<p>{lang==="he"?"הרשאה קודמת:":"Previous role:"} {roleLabel(accountReview.previousRole)} | {lang==="he"?"הרשאה מבוקשת:":"Requested role:"} {roleLabel(accountReview.requestedRole)}</p>}
+            {accountReview.kind==="role"&&(accountReview.state==="awaiting_session_revocation"||(secureRoleRecovery&&accountReview.state==="awaiting_recovery_signout"))&&roleSignoutEnabled(syntheticAuth)&&<p>{lang==="he"?"בקשו מבעל החשבון לבחור באימות והתנתקות לאחר שינוי הרשאה במסך הכניסה. לאחר מכן בדקו שוב את מצב החשבון.":"Ask the account holder to select Verify and sign out after a role change on the sign-in screen. Then check account status again."}</p>}
+            {accountReview.state==="reconciliation_required"&&accountReview.requestId&&<p>{lang==="he"?"מזהה בקשה:":"Request ID:"} <bdi>{accountReview.requestId}</bdi></p>}
+            {accountReview.kind==="role"&&secureRoleRecovery&&accountReview.state==="ready_for_recovery"&&<button type="button" className="patients-toolbar-button"
+              disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>{lang==="he"?"השלמת שינוי הרשאה":"Complete interrupted role change"}</button>}
+            {(accountReview.kind==="role"?secureRoleActivation:secureActivation)&&accountReview.state==="ready_for_review"&&<button type="button" className="patients-toolbar-button"
+              disabled={accountPending||accountHold||loadFailed} onClick={()=>void onActivateInvitation()}>
+              {accountReview.kind==="role"?(lang==="he"?"אישור הרשאה חדשה":"Approve new role"):(lang==="he"?"אישור הפעלה":"Approve activation")}</button>}
+          </div>}
         </div>
 
         <div className="patients-page-header-actions">
-          {isAdmin ? (
+          {secureInvites && <button type="button" className="patients-add-button" disabled={accountPending||accountHold||loading||loadFailed}
+            onClick={openInvitation}><Plus size={18}/>{lang==="he"?"הזמנת משתמש":"Invite user"}</button>}
+          {isAdmin && syntheticAuth ? (
             <>
               <button
                 type="button"
@@ -707,13 +921,14 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               <th>{t('colUsername')}</th>
               <th>{t('colWorkDays')}</th>
               <th>{t('colStatus')}</th>
+              {!syntheticAuth && <th>{lang === 'he' ? 'הרשאה' : 'Role'}</th>}
               <th className="users-actions-col">{t('colActions')}</th>
             </tr>
           </thead>
           <tbody>
             {loading ? (
               <tr>
-                <td colSpan={5} className="users-empty-row">
+                <td colSpan={syntheticAuth ? 5 : 6} className="users-empty-row">
                   {t('loading')}
                 </td>
               </tr>
@@ -751,8 +966,25 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                     </span>
                   </td>
 
+                  {!syntheticAuth && <td>{({
+                    therapist: lang === "he" ? "מטפל" : "Therapist",
+                    admin: lang === "he" ? "מנהל קליני" : "Clinical administrator",
+                    system_admin: lang === "he" ? "מנהל תפעולי" : "System administrator",
+                  })[usr.role] || (lang === "he" ? "לא מזוהה" : "Unknown")}</td>}
                   <td className="users-row-actions">
-                    {isAdmin ? (
+                    {((secureReview&&mayReview({role,therapistId},usr))||(secureRoles&&mayReviewRole({role,therapistId},usr)))&&<button type="button" className="patients-toolbar-button"
+                      disabled={accountPending||accountHold||loadFailed} onClick={()=>void onReviewInvitation(usr)}>
+                      {secureRoles?(lang==="he"?"בדיקת מצב חשבון":"Check account status"):(lang==="he"?"בדיקת הפעלה":"Check activation")}</button>}
+                    {secureRoles&&mayChangeRole({role,therapistId},usr)&&<button type="button" className="patients-toolbar-button"
+                      disabled={accountPending||accountHold||loadFailed} onClick={()=>openRoleChange(usr)}>
+                      {lang==="he"?"שינוי הרשאה":"Change role"}</button>}
+                    {secureActions && mayDeactivate({role,therapistId},usr) &&
+                      <button type="button" className="patients-toolbar-button" disabled={accountPending||accountHold||loadFailed}
+                        onClick={()=>void onDeactivate(usr)}
+                        aria-label={lang==="he"?"השבתת חשבון":"Deactivate account"}>
+                        {lang==="he"?"השבתה":"Deactivate"}
+                      </button>}
+                    {isAdmin && syntheticAuth ? (
                       <button
                         type="button"
                         className="users-icon-btn"
@@ -763,10 +995,10 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                         <Link2 size={16} />
                       </button>
                     ) : null}
-                    <button type="button" className="users-icon-btn" onClick={() => openEdit(usr)} aria-label="Edit">
+                    {syntheticAuth && <button type="button" className="users-icon-btn" onClick={() => openEdit(usr)} aria-label="Edit">
                       <Pencil size={16} />
-                    </button>
-                    {isAdmin ? (
+                    </button>}
+                    {isAdmin && syntheticAuth ? (
                       <button
                         type="button"
                         className="users-icon-btn users-icon-btn-danger"
@@ -781,7 +1013,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
               ))
             ) : (
               <tr>
-                <td colSpan={5} className="users-empty-row">
+                <td colSpan={syntheticAuth ? 5 : 6} className="users-empty-row">
                   {t('noUsersFound')}
                 </td>
               </tr>
@@ -794,13 +1026,61 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
         <div className="users-modal-backdrop" role="dialog" aria-modal="true">
           <div className="users-modal">
             <div className="users-modal-header">
-              <div className="users-modal-title">{mode === "create" ? t('addUserModal') : t('editUserModal')}</div>
+              <div className="users-modal-title">{mode==="role_change" ? (lang==="he"?"שינוי הרשאה":"Change role") : mode==="invite" ? (lang==="he"?"הזמנת משתמש":"Invite user") : mode === "create" ? t('addUserModal') : t('editUserModal')}</div>
               <button type="button" className="users-modal-close" onClick={closeModal} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
 
-            <form className="users-modal-body" onSubmit={onSubmit}>
+            {mode==="role_change" ? <form className="users-modal-body" onSubmit={onStageRoleChange}>
+              <div className="users-form-grid">
+                <p className="users-field-full"><bdi>{draft.fullName}</bdi> ({roleLabel(draft.role)})</p>
+                <label className="users-field users-field-full">
+                  <span className="users-label">{lang==="he"?"הרשאה חדשה":"New role"}</span>
+                  <select className="users-input" value={nextRole} required disabled={accountPending} onChange={e=>setNextRole(e.target.value)}>
+                    <option value="">{lang==="he"?"בחרו הרשאה":"Select a role"}</option>
+                    {["therapist","admin","system_admin"].filter(value=>value!==draft.role).map(value=><option key={value} value={value}>{roleLabel(value)}</option>)}
+                  </select>
+                </label>
+                <p className="users-hint users-field-full">{lang==="he"?"הגישה תוקפא עד לסיום ההתחברויות הקודמות ואישור מנהל. תיקי מטופלים ושיוכים לא ישתנו.":"Access will be suspended until previous sessions end and an administrator approves. Patient records and assignments will not change."}</p>
+              </div>
+              <div className="users-modal-footer">
+                <button type="button" className="patients-toolbar-button" onClick={closeModal} disabled={accountPending}>{t("cancel")}</button>
+                <button type="submit" className="patients-add-button" disabled={accountPending||!nextRole}>{lang==="he"?"בקשת שינוי הרשאה":"Request role change"}</button>
+              </div>
+            </form> : mode==="invite" ? <form className="users-modal-body" onSubmit={onInvite}>
+              <div className="users-form-grid">
+                <label className="users-field users-field-full">
+                  <span className="users-label">{t("labelFullName")}</span>
+                  <input className="users-input" value={draft.fullName} onChange={e=>setDraft(p=>({...p,fullName:e.target.value}))}
+                    autoComplete="off" maxLength={120} required disabled={accountPending}/>
+                </label>
+                <label className="users-field">
+                  <span className="users-label">{t("labelIdNumber")}</span>
+                  <input className="users-input" value={draft.idNumber} onChange={e=>setDraft(p=>({...p,idNumber:e.target.value}))}
+                    inputMode="numeric" pattern="[0-9]{9}" maxLength={9} autoComplete="off" required disabled={accountPending}/>
+                </label>
+                <label className="users-field">
+                  <span className="users-label">{t("labelEmail")}</span>
+                  <input className="users-input" type="email" value={draft.email} onChange={e=>setDraft(p=>({...p,email:e.target.value}))}
+                    maxLength={254} autoComplete="off" required disabled={accountPending}/>
+                </label>
+                <label className="users-field users-field-full">
+                  <span className="users-label">{lang==="he"?"הרשאה":"Role"}</span>
+                  <select className="users-input" value={inviteRole} onChange={e=>setInviteRole(e.target.value)} disabled={accountPending}>
+                    <option value="therapist">{lang==="he"?"מטפל":"Therapist"}</option>
+                    {role==="admin"&&<option value="admin">{lang==="he"?"מנהל קליני":"Clinical administrator"}</option>}
+                    {role==="admin"&&<option value="system_admin">{lang==="he"?"מנהל תפעולי":"System administrator"}</option>}
+                  </select>
+                </label>
+                <p className="users-hint users-field-full">{lang==="he"?"המשתמש יבחר סיסמה בעצמו. אין גישה קלינית לפני הפעלת החשבון.":"The user chooses their own password. No clinical access before account activation."}</p>
+                {errors.invite&&<p role="alert" className="users-error">{errors.invite}</p>}
+              </div>
+              <div className="users-modal-footer">
+                <button type="button" className="patients-toolbar-button" onClick={closeModal} disabled={accountPending}>{t("cancel")}</button>
+                <button type="submit" className="patients-add-button" disabled={accountPending}>{lang==="he"?"שליחת הזמנה":"Send invitation"}</button>
+              </div>
+            </form> : <form className="users-modal-body" onSubmit={onSubmit}>
               <div className="users-form-grid">
                 <label className="users-field">
                   <span className="users-label">{t('labelFullName')}</span>
@@ -956,7 +1236,7 @@ export default function UsersPage({ handleSyncAllTherapistsToMedplum }) {
                   {t('save')}
                 </button>
               </div>
-            </form>
+            </form>}
           </div>
         </div>
       ) : null}

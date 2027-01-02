@@ -49,7 +49,7 @@
 
 ### 1.3 Tables accessed via other means
 
-`profiles` is also written by `bootstrapAdminIfNeeded()` on every LoginPage mount, upserting the hardcoded admin account (`national_id: '000000000'`, `username: 'admin'`, `password: '15951595'`) unconditionally on page load.
+`profiles` is also written by `bootstrapAdminIfNeeded()` on every LoginPage mount, upserting the hardcoded admin account (`national_id: '000000000'`, `username: 'admin'`, `password: '[REDACTED_LEGACY_PASSWORD]'`) unconditionally on page load.
 
 ---
 
@@ -62,7 +62,7 @@
 `handleSubmit` is called with the raw username and password strings from the input fields.
 
 **Step 3 — Hardcoded admin bypass.**
-The code checks: `username.toLowerCase() === "admin" && password === "15951595"`. If true, it sets four localStorage keys directly (`mc_logged_in=1`, `mc_role=admin`, `mc_therapistId=admin`, `mc_therapistName=Admin`) and calls `window.location.replace("/dashboard")`. No Supabase call is made for the admin path.
+The code checks: `username.toLowerCase() === "admin" && password === "[REDACTED_LEGACY_PASSWORD]"`. If true, it sets four localStorage keys directly (`mc_logged_in=1`, `mc_role=admin`, `mc_therapistId=admin`, `mc_therapistName=Admin`) and calls `window.location.replace("/dashboard")`. No Supabase call is made for the admin path.
 
 **Step 4 — Therapist login via Supabase.**
 `verifyTherapistCredentials(username, password)` is called. Inside that function:
@@ -172,7 +172,7 @@ The `therapist_id` filter in `loadPatientsFromSupabase` exists only in applicati
 
 **Risk 6 — Hardcoded admin credentials upserted on every page load**
 Severity: High.
-`bootstrapAdminIfNeeded` runs on every mount of `LoginPage` and always writes `username: 'admin', password: '15951595'` to `profiles`. This means the admin password cannot be changed — any change is overwritten the next time someone visits the login page. It also means the admin account is permanently present and cannot be deactivated.
+`bootstrapAdminIfNeeded` runs on every mount of `LoginPage` and always writes `username: 'admin', password: '[REDACTED_LEGACY_PASSWORD]'` to `profiles`. This means the admin password cannot be changed — any change is overwritten the next time someone visits the login page. It also means the admin account is permanently present and cannot be deactivated.
 
 **Risk 7 — The anon key grants write access to all tables**
 Severity: High.

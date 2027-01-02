@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { currentPilotIdentity, syntheticAuth } from "../lib/pilotSession.js";
 
 const ROLE_KEY = "mc_role";
 const THERAPIST_ID_KEY = "mc_therapistId";
@@ -22,17 +23,18 @@ function write(key, value) {
 }
 
 export function useAuthContext() {
-  const [role, setRoleState] = useState(() => read(ROLE_KEY, "therapist"));
-  const [therapistId, setTherapistIdState] = useState(() => read(THERAPIST_ID_KEY, "local-therapist"));
+  const [role, setRoleState] = useState(() => syntheticAuth ? read(ROLE_KEY, "therapist") : currentPilotIdentity()?.role || "therapist");
+  const [therapistId, setTherapistIdState] = useState(() => syntheticAuth ? read(THERAPIST_ID_KEY, "local-therapist") : currentPilotIdentity()?.therapistId || "");
   const [adminTherapistFilter, setAdminTherapistFilterState] = useState(() => read(ADMIN_FILTER_KEY, "all"));
 
-  useEffect(() => write(ROLE_KEY, role), [role]);
-  useEffect(() => write(THERAPIST_ID_KEY, therapistId), [therapistId]);
+  useEffect(() => { if (syntheticAuth) write(ROLE_KEY, role); }, [role]);
+  useEffect(() => { if (syntheticAuth) write(THERAPIST_ID_KEY, therapistId); }, [therapistId]);
   useEffect(() => write(ADMIN_FILTER_KEY, adminTherapistFilter), [adminTherapistFilter]);
 
   const isAdmin = useMemo(() => String(role).toLowerCase() === "admin", [role]);
 
   const setRole = useCallback((nextRole) => {
+    if (!syntheticAuth) return;
     const r = String(nextRole || "therapist").toLowerCase();
     setRoleState(r);
 
@@ -43,6 +45,7 @@ export function useAuthContext() {
   }, []);
 
   const setTherapistId = useCallback((nextId) => {
+    if (!syntheticAuth) return;
     setTherapistIdState(String(nextId || "local-therapist").trim() || "local-therapist");
   }, []);
 

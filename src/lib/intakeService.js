@@ -9,6 +9,7 @@
  */
 
 import { supabase, isSupabaseConfigured } from './supabase';
+import { currentPilotIdentity, isPilotLoggedIn, syntheticAuth } from './pilotSession';
 
 const TABLE = 'mc_intakes';
 
@@ -21,6 +22,11 @@ const TABLE = 'mc_intakes';
  * @returns {Promise<object|null>}
  */
 export async function getLatestIntakeForPatient(patientId, therapistId, isAdmin = false) {
+  if (!syntheticAuth) {
+    const identity = currentPilotIdentity();
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return null;
+    ({ therapistId, isAdmin } = identity);
+  }
   if (!isSupabaseConfigured || !patientId) return null;
   // Therapist: must have a therapistId to scope the query.
   // Admin: skips therapist_id filter so they see all intakes for the patient.
@@ -62,6 +68,11 @@ export async function getLatestIntakeForPatient(patientId, therapistId, isAdmin 
  * @returns {Promise<object|null>}
  */
 export async function getIntakeById(intakeId, patientId, therapistId, isAdmin = false) {
+  if (!syntheticAuth) {
+    const identity = currentPilotIdentity();
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return null;
+    ({ therapistId, isAdmin } = identity);
+  }
   if (!isSupabaseConfigured || !intakeId || !patientId) return null;
   if (!isAdmin && !therapistId) return null;
   try {
@@ -96,6 +107,11 @@ export async function getIntakeById(intakeId, patientId, therapistId, isAdmin = 
  * @returns {Promise<object[]>}
  */
 export async function listIntakesForPatient(patientId, therapistId, isAdmin = false) {
+  if (!syntheticAuth) {
+    const identity = currentPilotIdentity();
+    if (!identity || identity.role === "system_admin" || !isPilotLoggedIn()) return [];
+    ({ therapistId, isAdmin } = identity);
+  }
   if (!isSupabaseConfigured || !patientId) return [];
   if (!isAdmin && !therapistId) return [];
   try {

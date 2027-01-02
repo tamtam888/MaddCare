@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import "./PatientHistory.css";
 import { loadAudioBlob } from "../utils/audioStorage";
+import { requirePatientMediaAccess } from "../utils/sharedPatientMediaAccess";
+import { captureLocalMediaScope } from "../utils/localMediaScope";
 import { formatDateDMY, toISODateInput, fromISODateInput } from "../utils/dateFormat";
 import { capitalizeSentences } from "../utils/textFormatters";
 import { useLanguage } from "../i18n/LanguageContext";
@@ -28,6 +30,15 @@ function normalizeType(type) {
   const t = String(type || "").trim();
   if (!t) return "other";
   return t.toLowerCase();
+}
+
+function filterTypeKey(type) {
+  const key = normalizeType(type);
+  return key === "care plan" ? "careplan" : key;
+}
+
+function hasEntryId(entry) {
+  return Boolean(String(entry?.id || "").trim());
 }
 
 function formatType(type) {
@@ -86,12 +97,15 @@ function dedupeHistory(entries) {
     if (!e) continue;
 
     const id = String(e.id || "");
-    if (id && seenById.has(id)) continue;
-    if (id) seenById.add(id);
-
-    const sig = entrySignature(e);
-    if (seenBySig.has(sig)) continue;
-    seenBySig.add(sig);
+    if (id) {
+      // Different valid IDs can represent separate visits with identical text.
+      if (seenById.has(id)) continue;
+      seenById.add(id);
+    } else {
+      const sig = entrySignature(e);
+      if (seenBySig.has(sig)) continue;
+      seenBySig.add(sig);
+    }
 
     result.push(e);
   }
@@ -134,21 +148,29 @@ function asAudioIdMaybe(value) {
   return s;
 }
 
-function AudioFromId({ audioId }) {
+function PatientAudio({ audioId, patientKey, therapistId, directUrl }) {
   const [src, setSrc] = useState("");
   const [error, setError] = useState("");
   const { t } = useLanguage();
 
   useEffect(() => {
     let revokeUrl = "";
+    let cancelled = false;
 
     async function run() {
       setError("");
       setSrc("");
-      if (!audioId) return;
+      if (!audioId && !directUrl) return;
 
       try {
-        const blob = await loadAudioBlob(audioId);
+        const scope = captureLocalMediaScope();
+        await requirePatientMediaAccess({idNumber:patientKey, therapistId});
+        scope.assertCurrent();
+        if (cancelled) return;
+        if (directUrl) { setSrc(directUrl); return; }
+        const blob = await loadAudioBlob(audioId, patientKey);
+        scope.assertCurrent();
+        if (cancelled) return;
         if (!blob) {
           setError(t('audioFileNotFound'));
           return;
@@ -157,16 +179,17 @@ function AudioFromId({ audioId }) {
         revokeUrl = url;
         setSrc(url);
       } catch {
-        setError(t('audioLoadFailed'));
+        if (!cancelled) setError(t('audioLoadFailed'));
       }
     }
 
     run();
 
     return () => {
+      cancelled = true;
       if (revokeUrl) URL.revokeObjectURL(revokeUrl);
     };
-  }, [audioId]);
+  }, [audioId, patientKey, therapistId, directUrl, t]);
 
   if (error) return <div className="history-summary history-summary-audio-only">{error}</div>;
   if (!src) return null;
@@ -174,11 +197,12 @@ function AudioFromId({ audioId }) {
   return <audio controls preload="metadata" src={src} />;
 }
 
-export default function PatientHistory({ patient, history, onChangeHistory, selectedIds, onToggleSelected }) {
+export default function PatientHistory({ patient, history, onChangeHistory, onMutateHistory, selectedIds, onToggleSelected }) {
   const [filterType, setFilterType] = useState("all");
   const [searchText, setSearchText] = useState("");
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState(null);
+  const [originalDraft, setOriginalDraft] = useState(null);
   const { t } = useLanguage();
 
   const allEntries = useMemo(() => {
@@ -186,21 +210,18 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return dedupeHistory(source);
   }, [history, patient?.history]);
 
-  useEffect(() => {
-    if (editingId && draft) {
-      const stillExists = allEntries.some((e) => e?.id === editingId);
-      if (!stillExists) {
-        setEditingId(null);
-        setDraft(null);
-      }
-    }
-  }, [allEntries, editingId, draft]);
+  // Discard an edit only when its entry no longer exists.
+  if (editingId && draft && !allEntries.some((entry) => entry?.id === editingId)) {
+    setEditingId(null);
+    setDraft(null);
+    setOriginalDraft(null);
+  }
 
   const filteredEntries = useMemo(() => {
     let entries = allEntries;
 
     if (filterType !== "all") {
-      entries = entries.filter((entry) => normalizeType(entry?.type) === normalizeType(filterType));
+      entries = entries.filter((entry) => filterTypeKey(entry?.type) === filterTypeKey(filterType));
     }
 
     const term = searchText.trim().toLowerCase();
@@ -215,53 +236,74 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
     return [...entries].sort((a, b) => new Date(b?.date || 0) - new Date(a?.date || 0));
   }, [allEntries, filterType, searchText]);
 
-  const emitChange = (next) => {
-    if (typeof onChangeHistory === "function") {
-      onChangeHistory(dedupeHistory(next));
+  const emitChange = (mutate) => {
+    if (typeof onMutateHistory === "function") {
+      onMutateHistory(mutate);
+    } else if (typeof onChangeHistory === "function") {
+      // The sorted/deduplicated display must never replace raw stored history.
+      onChangeHistory(mutate(normalizeEntries(history ?? patient?.history)));
     }
   };
 
   const handleAdd = () => {
+    if (editingId !== null) return;
+    // A newly added note must be reachable even when a search/type filter is active.
+    setFilterType("all");
+    setSearchText("");
     const entry = createEntry();
-    emitChange([entry, ...allEntries]);
+    emitChange(current => [entry, ...current]);
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
-  const handleDelete = (id) => {
-    emitChange(allEntries.filter((e) => e?.id !== id));
+  const handleDelete = (entry) => {
+    if (!hasEntryId(entry) || editingId !== null) return;
+    const id = entry.id;
+    if (!window.confirm(`${t('historyDeleteConfirm')}\n${entry.title || t('noTitle')} · ${formatDateDMY(entry.date)}`)) return;
+    emitChange(current => current.filter(e => e?.id !== id));
     if (editingId === id) {
       setEditingId(null);
       setDraft(null);
+      setOriginalDraft(null);
     }
   };
 
   const handleEdit = (entry) => {
+    if (!hasEntryId(entry) || editingId !== null) return;
     setEditingId(entry.id);
-    setDraft({ ...entry, dateInput: toISODateInput(entry.date) });
+    const initial = { ...entry, dateInput: toISODateInput(entry.date) };
+    setDraft(initial);
+    setOriginalDraft(initial);
   };
 
   const handleCancelEdit = () => {
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleSaveEdit = () => {
-    if (!draft || !editingId) return;
+    if (!draft || !editingId || !originalDraft) return;
 
-    const updatedEntry = {
-      ...draft,
-      type: normalizeType(draft.type),
-      date: fromISODateInput(draft.dateInput),
-      title: capitalizeSentences(draft.title || ""),
-      summary: capitalizeSentences(draft.summary || ""),
-    };
-    delete updatedEntry.dateInput;
-
-    emitChange(allEntries.map((e) => (e?.id === editingId ? updatedEntry : e)));
+    // Apply only fields actually edited. Keep a newer audio attachment,
+    // original timestamp and other clinical metadata on the latest entry.
+    const patch = {};
+    for (const field of ["type", "dateInput", "title", "summary", "audioUrl", "audioId"]) {
+      if (draft[field] === originalDraft[field]) continue;
+      if (field === "dateInput") patch.date = fromISODateInput(draft.dateInput);
+      else if (field === "type") patch.type = normalizeType(draft.type);
+      else if (field === "title" || field === "summary") patch[field] = capitalizeSentences(draft[field] || "");
+      else patch[field] = draft[field] || "";
+    }
+    if (Object.keys(patch).length) {
+      emitChange(current => current.map(e => e?.id === editingId ? { ...e, ...patch } : e));
+    }
 
     setEditingId(null);
     setDraft(null);
+    setOriginalDraft(null);
   };
 
   const handleDraftChange = (key, value) => {
@@ -288,10 +330,11 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
   return (
     <div className="patient-history-card">
       <div className="patient-history-header">
-        <h3 className="patient-history-title">Patient history</h3>
+        <h3 className="patient-history-title">{t('patientHistoryTitle')}</h3>
 
         <div className="patient-history-filters">
-          <select value={filterType} onChange={(e) => setFilterType(e.target.value)} className="history-filter-select">
+          <select value={filterType} onChange={(e) => setFilterType(e.target.value)}
+            aria-label={t('historyType')} disabled={editingId !== null} className="history-filter-select">
             <option value="all">{t('historyAllTypes')}</option>
             <option value="transcription">{t('historyTranscriptions')}</option>
             <option value="session">{t('historySessions')}</option>
@@ -301,17 +344,19 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
           </select>
 
           <div className="history-search-wrapper">
-            <span className="history-search-icon">⌕</span>
+            <span className="history-search-icon" aria-hidden="true">⌕</span>
             <input
               type="text"
               className="history-search-input"
+              aria-label={t('historySearchPlaceholder')}
+              disabled={editingId !== null}
               placeholder={t('historySearchPlaceholder')}
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
             />
           </div>
 
-          <button type="button" className="history-add-button" onClick={handleAdd}>
+          <button type="button" className="history-add-button" disabled={editingId !== null} onClick={handleAdd}>
             {t('historyAddEntry')}
           </button>
         </div>
@@ -323,9 +368,18 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
         </div>
       )}
 
+      {allEntries.length > 0 && filteredEntries.length === 0 && (
+        <div className="empty-history">
+          <p role="status" className="history-empty-text">{t('historyNoMatches')}</p>
+          <button type="button" className="history-add-button"
+            onClick={() => { setFilterType("all"); setSearchText(""); }}>{t('historyClearFilters')}</button>
+        </div>
+      )}
+
       <ul className="history-list">
         {filteredEntries.map((entry) => {
-          const isEditing = editingId === entry?.id;
+          const validId = hasEntryId(entry);
+          const isEditing = validId && editingId === entry.id;
 
           const audioUrl = entry?.audioUrl || "";
           const audioData = entry?.audioData || "";
@@ -342,18 +396,21 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
 
           return (
             <li
-              key={entry?.id}
+              key={validId ? entry.id : entrySignature(entry)}
               className={`history-item ${normalizeType(entry?.type) === "transcription" ? "history-item-transcription" : ""}`}
             >
               <div className="history-item-top">
                 <div className="history-meta-row">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() => toggleSelected(entry?.id)}
-                    aria-label={t('selectVisit')}
-                    className="history-select-circle"
-                  />
+                  <label className="history-selection-target">
+                    <input
+                      type="checkbox"
+                      checked={validId && checked}
+                      disabled={!validId}
+                      onChange={() => { if (validId) toggleSelected(entry.id); }}
+                      aria-label={t('selectVisit')}
+                      className="history-select-circle"
+                    />
+                  </label>
 
                   <span className={getTypeClass(entry?.type)}>{({
                       transcription: t('historyTypeTranscription'),
@@ -377,6 +434,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                         className="history-icon-btn"
                         aria-label={t('editEntry')}
                         title={t('edit')}
+                        disabled={!validId || editingId !== null}
                         onClick={() => handleEdit(entry)}
                       >
                         <IconPencil className="history-icon" />
@@ -387,7 +445,8 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                         className="history-icon-btn danger"
                         aria-label={t('deleteEntry')}
                         title={t('delete')}
-                        onClick={() => handleDelete(entry?.id)}
+                        disabled={!validId || editingId !== null}
+                        onClick={() => handleDelete(entry)}
                       >
                         <IconTrash className="history-icon" />
                       </button>
@@ -408,6 +467,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
               {!isEditing ? (
                 <>
                   <div className="history-title-line">{entry?.title || t('noTitle')}</div>
+                  {!validId && <p className="history-empty-text">{t('historyMissingId')}</p>}
 
                   {entry?.summary && (
                     <div
@@ -419,7 +479,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
 
                   {directUrl ? (
                     <div className="history-audio">
-                      <audio controls preload="metadata" src={directUrl} />
+                      <PatientAudio key={JSON.stringify([patient?.idNumber || patient?.id, directUrl])} directUrl={directUrl} patientKey={String(patient?.idNumber || patient?.id || "").trim()} therapistId={patient?.therapistId} />
                       {!entry?.summary && (
                         <div className="history-summary history-summary-audio-only">
                           {t('audioOnlyVisit')}
@@ -428,7 +488,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     </div>
                   ) : effectiveAudioId ? (
                     <div className="history-audio">
-                      <AudioFromId audioId={effectiveAudioId} />
+                      <PatientAudio key={JSON.stringify([patient?.idNumber || patient?.id, effectiveAudioId])} audioId={effectiveAudioId} patientKey={String(patient?.idNumber || patient?.id || "").trim()} therapistId={patient?.therapistId} />
                       {!entry?.summary && (
                         <div className="history-summary history-summary-audio-only">
                           {t('audioOnlyVisit')}
@@ -443,7 +503,8 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     <label className="history-edit-label">{t('historyType')}</label>
                     <select
                       className="history-edit-input"
-                      value={draft?.type || "note"}
+                      aria-label={t('historyType')}
+                      value={filterTypeKey(draft?.type || "note")}
                       onChange={(e) => handleDraftChange("type", e.target.value)}
                     >
                       <option value="transcription">{t('historyTypeTranscription')}</option>
@@ -459,19 +520,21 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     <input
                       className="history-edit-input"
                       type="date"
+                      aria-label={t('historyDate')}
                       value={draft?.dateInput || toISODateInput(new Date())}
                       onChange={(e) => handleDraftChange("dateInput", e.target.value)}
                     />
                   </div>
 
                   <div className="history-edit-row">
-                    <label className="history-edit-label">Title</label>
+                    <label className="history-edit-label">{t('labelTitle')}</label>
                     <input
                       className="history-edit-input"
                       value={draft?.title || ""}
                       onChange={(e) => handleDraftChange("title", e.target.value)}
                       onBlur={() => handleDraftBlurCapitalize("title")}
-                      placeholder="Title"
+                      aria-label={t('labelTitle')}
+                      placeholder={t('labelTitle')}
                     />
                   </div>
 
@@ -479,6 +542,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     <label className="history-edit-label">{t('historySummary')}</label>
                     <textarea
                       className="history-edit-textarea"
+                      aria-label={t('historySummary')}
                       value={draft?.summary || ""}
                       onChange={(e) => handleDraftChange("summary", e.target.value)}
                       onBlur={() => handleDraftBlurCapitalize("summary")}
@@ -491,6 +555,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     <label className="history-edit-label">{t('historyAudioUrl')}</label>
                     <input
                       className="history-edit-input"
+                      aria-label={t('historyAudioUrl')}
                       value={draft?.audioUrl || ""}
                       onChange={(e) => handleDraftChange("audioUrl", e.target.value)}
                       placeholder="https://..."
@@ -501,6 +566,7 @@ export default function PatientHistory({ patient, history, onChangeHistory, sele
                     <label className="history-edit-label">{t('historyAudioId')}</label>
                     <input
                       className="history-edit-input"
+                      aria-label={t('historyAudioId')}
                       value={draft?.audioId || ""}
                       onChange={(e) => handleDraftChange("audioId", e.target.value)}
                       placeholder="IndexedDB audio id"
