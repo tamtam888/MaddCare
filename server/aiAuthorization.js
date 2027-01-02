@@ -129,7 +129,7 @@ export function sendAiAuthorizationFailure(res, status) {
 
 // Revalidate the original, admitted account at both provider boundaries. Do not
 // debit the quota again, cache authorization, or expose an unauthorized result.
-export async function runRecheckedAi({ authorize, authorization, expectedUserId, patientScope, invoke }) {
+export async function runRecheckedAi({ authorize, authorization, expectedUserId, patientScope, invoke, signal }) {
   async function check() {
     if (!UUID.test(String(expectedUserId ?? ""))) return 503;
     try {
@@ -139,9 +139,13 @@ export async function runRecheckedAi({ authorize, authorization, expectedUserId,
       return result.userId === expectedUserId ? 200 : 403;
     } catch { return 503; }
   }
+  if (signal?.aborted) return { status: 499 };
   const before = await check();
+  if (signal?.aborted) return { status: 499 };
   if (before !== 200) return { status: before };
   const value = await invoke();
+  if (signal?.aborted) return { status: 499 };
   const after = await check();
+  if (signal?.aborted) return { status: 499 };
   return after === 200 ? { status: 200, value } : { status: after };
 }

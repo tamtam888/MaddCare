@@ -5,7 +5,7 @@ import { redactClinicalText, redactClinicalPayload } from "./aiPrivacy.js";
 import { buildReportMetrics, parseReportText } from "./reportMetrics.js";
 import { prepareReportInput } from "./reportInput.js";
 import { createAiAuthorization, requireAiAuthorization, runRecheckedAi, sendAiAuthorizationFailure } from "./aiAuthorization.js";
-import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval } from "./aiHttpSafety.js";
+import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval, bindAiClientDisconnect } from "./aiHttpSafety.js";
 import { createAiRateLimiter } from "./aiRateLimit.js";
 import { createAiOriginPolicy, requireAiOrigin } from "./aiOriginPolicy.js";
 
@@ -32,7 +32,7 @@ const authorizeAi = createAiAuthorization({
   requirePatientScope: true,
 });
 // Authenticate before parsing clinical request bodies or reaching the AI provider.
-app.use("/api/ai", requireAiOrigin(originPolicy), requireAiAuthorization(authorizeAi, createAiRateLimiter()),
+app.use("/api/ai", requireAiOrigin(originPolicy), bindAiClientDisconnect, requireAiAuthorization(authorizeAi, createAiRateLimiter()),
   requireAiProviderApproval(process.env.AI_PROVIDER_PROCESSING_APPROVAL));
 app.use(express.json({ limit: AI_JSON_LIMIT }));
 
@@ -130,8 +130,10 @@ app.post("/api/ai/treatment-report", async (req, res) => {
     const checked = await runRecheckedAi({
       authorize: authorizeAi, authorization: req.get("authorization"),
       expectedUserId: req.aiVerifiedUserId, patientScope: req.aiPatientScope,
-      invoke: () => callOpenAI({ apiKey, payload }),
+      signal: req.aiAbortSignal,
+      invoke: () => callOpenAI({ apiKey, payload, signal: req.aiAbortSignal }),
     });
+    if (req.aiAbortSignal.aborted) return;
     if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);
     const raw = checked.value;
 
@@ -147,6 +149,7 @@ app.post("/api/ai/treatment-report", async (req, res) => {
 
     return res.json({ kpi, reportText });
   } catch {
+    if (req.aiAbortSignal.aborted) return;
     console.error("[server] /api/ai/treatment-report failed");
     return res.status(500).json({ error: "Failed to generate report. Please try again." });
   }
@@ -232,13 +235,16 @@ app.post("/api/ai/improve-visit", async (req, res) => {
     const checked = await runRecheckedAi({
       authorize: authorizeAi, authorization: req.get("authorization"),
       expectedUserId: req.aiVerifiedUserId, patientScope: req.aiPatientScope,
-      invoke: () => callOpenAI({ apiKey, payload }),
+      signal: req.aiAbortSignal,
+      invoke: () => callOpenAI({ apiKey, payload, signal: req.aiAbortSignal }),
     });
+    if (req.aiAbortSignal.aborted) return;
     if (checked.status !== 200) return sendAiAuthorizationFailure(res, checked.status);
     const improved = checked.value;
 
     return res.json({ text: improved });
   } catch {
+    if (req.aiAbortSignal.aborted) return;
     console.error("[server] /api/ai/improve-visit failed");
     return res.status(500).json({ error: "Failed to improve text. Please try again." });
   }

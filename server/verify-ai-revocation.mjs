@@ -72,3 +72,25 @@ test("changed or missing admitted identity fails closed", async () => {
       authorization: "Bearer synthetic", expectedUserId, invoke: () => assert.fail("provider called") }), { status });
   }
 });
+
+test("disconnected request never invokes provider after pending authorization", async () => {
+  const controller = new AbortController();
+  const result = await runRecheckedAi({ authorize: async () => {
+    controller.abort();
+    return { status: 200, userId: id };
+  }, expectedUserId: id, signal: controller.signal,
+    invoke: () => assert.fail("Disconnected request reached provider") });
+  assert.deepEqual(result, { status: 499 });
+});
+
+test("disconnect during provider work suppresses result and further authorization", async () => {
+  const controller = new AbortController();
+  let checks = 0;
+  const result = await runRecheckedAi({
+    authorize: async () => { checks++; return { status: 200, userId: id }; },
+    expectedUserId: id, signal: controller.signal,
+    invoke: async () => { controller.abort(); return "Synthetic result"; },
+  });
+  assert.deepEqual(result, { status: 499 });
+  assert.equal(checks, 1);
+});

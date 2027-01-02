@@ -2,6 +2,20 @@
 // or default Express error logger. Keep authorization before JSON parsing.
 export const AI_JSON_LIMIT = "1mb";
 
+// A response close before finish means the HTTP consumer is no longer waiting.
+// Do not use req.close: it can also signal a normally completed request body.
+export function bindAiClientDisconnect(req, res, next) {
+  const controller = new AbortController();
+  const onClose = () => {
+    if (!res.writableFinished) controller.abort();
+  };
+  req.aiAbortSignal = controller.signal;
+  res.once("close", onClose);
+  res.once("finish", () => res.removeListener("close", onClose));
+  if (res.destroyed) controller.abort();
+  next();
+}
+
 export function handleSafeHttpError(error, _req, res, _next) {
   // Express identifies error middleware by its four-argument signature.
   void _next;
@@ -22,10 +36,12 @@ export function handleSafeHttpError(error, _req, res, _next) {
 
 // No redirects with clinical content or API credentials. The deadline also
 // covers consuming the response body, not just receiving response headers.
-export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImpl = globalThis.fetch }) {
+export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, signal, fetchImpl = globalThis.fetch }) {
   const controller = new AbortController();
+  const deadline = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    deadline.throwIfAborted();
     // Both clinical routes use one system instruction and one reviewed text
     // message. Never forward optional metadata, user IDs or storage flags.
     const { model, messages, temperature, max_tokens } = payload ?? {};
@@ -52,14 +68,14 @@ export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImp
       body: JSON.stringify(providerPayload),
       redirect: "error",
       cache: "no-store",
-      signal: controller.signal,
+      signal: deadline,
     });
     if (!response.ok) {
       // Do not consume error bodies: the upstream response may echo input.
       throw new Error(`OpenAI returned ${response.status}`);
     }
     const json = await response.json();
-    if (controller.signal.aborted) throw new Error("Deadline exceeded");
+    deadline.throwIfAborted();
     // A partial, filtered or refused completion must never be offered as
     // a clinical draft. Reject unexpected response shapes as well.
     const choice = Array.isArray(json?.choices) && json.choices.length === 1 ? json.choices[0] : null;
@@ -72,6 +88,7 @@ export async function callOpenAI({ apiKey, payload, timeoutMs = 20_000, fetchImp
     }
     return message.content.trim();
   } catch (error) {
+    if (signal?.aborted) throw new Error("AI request cancelled");
     if (controller.signal.aborted || error?.name === "AbortError") {
       throw new Error("OpenAI request timed out");
     }

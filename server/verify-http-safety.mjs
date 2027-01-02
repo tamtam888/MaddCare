@@ -1,10 +1,10 @@
 // Real loopback HTTP parser with synthetic authorization; no cloud services.
 import assert from "node:assert/strict";
-import { once } from "node:events";
+import { EventEmitter, once } from "node:events";
 import { test } from "node:test";
 import express from "express";
 import { requireAiAuthorization } from "./aiAuthorization.js";
-import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval } from "./aiHttpSafety.js";
+import { AI_JSON_LIMIT, handleSafeHttpError, callOpenAI, requireAiProviderApproval, bindAiClientDisconnect } from "./aiHttpSafety.js";
 
 const syntheticPayload = {
   model: "gpt-4o-mini",
@@ -147,4 +147,31 @@ test("explicit operator approval preserves the existing authorized request flow"
     status: () => assert.fail("Approved request unexpectedly denied"),
   }, () => { passed++; });
   assert.equal(passed, 1);
+});
+
+test("client disconnect aborts provider work but normal response completion does not", async () => {
+  for (const finished of [true, false]) {
+    const req = {};
+    const res = new EventEmitter();
+    res.writableFinished = finished;
+    bindAiClientDisconnect(req, res, () => {});
+    if (finished) res.emit("finish");
+    res.emit("close");
+    assert.equal(req.aiAbortSignal.aborted, !finished);
+  }
+  const already = AbortSignal.abort();
+  await assert.rejects(callOpenAI({ apiKey: "synthetic-key", payload: syntheticPayload,
+    signal: already, fetchImpl: () => assert.fail("Cancelled request reached provider"),
+  }), { message: "AI request cancelled" });
+
+  const controller = new AbortController();
+  await assert.rejects(callOpenAI({ apiKey: "synthetic-key", payload: syntheticPayload,
+    signal: controller.signal, fetchImpl: async (_url, options) => ({
+      ok: true, json: () => {
+        controller.abort();
+        assert.equal(options.signal.aborted, true);
+        return Promise.reject(new Error("synthetic abort"));
+      },
+    }),
+  }), { message: "AI request cancelled" });
 });
